@@ -1,0 +1,324 @@
+# 公开仓库编排：仓库内只有工作流和密文。开包密钥不进仓库、不作为触发参数（公开运行页会显示输入）。
+name: mac-build
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: mac-build
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 登记一次性公钥
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          node scripts/make-keypair.mjs "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem"
+          git config user.name "build-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan "ex-${GITHUB_RUN_ID}"
+          git rm -rf --quiet . || true
+          mkdir -p exchange
+          cp "$RUNNER_TEMP/pub.pem" exchange/pub.pem
+          git add exchange/pub.pem
+          git commit -m "exchange"
+          git push -u origin "ex-${GITHUB_RUN_ID}"
+      - name: 等待开包
+        run: |
+          set +x
+          set -euo pipefail
+          ok=0
+          for i in $(seq 1 80); do
+            if git fetch origin "ex-${GITHUB_RUN_ID}" --depth=10 && git cat-file -e "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" 2>/dev/null; then
+              git show "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" > "$RUNNER_TEMP/box.b64"
+              ok=1
+              break
+            fi
+            sleep 15
+          done
+          test "$ok" = 1
+          test -s "$RUNNER_TEMP/box.b64"
+          node scripts/unwrap-key.mjs "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/box.b64" "$GITHUB_WORKSPACE/.open-key"
+          chmod 600 "$GITHUB_WORKSPACE/.open-key"
+          K=$(tr -d '\n' < "$GITHUB_WORKSPACE/.open-key")
+          echo "::add-mask::$K"
+          rm -f "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem" "$RUNNER_TEMP/box.b64"
+      - uses: actions/cache/save@v4
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+
+  tools-x64:
+    needs: handshake
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with: { path: .open-key, key: "open-${{ github.run_id }}", fail-on-cache-miss: true }
+      - name: 解开源码
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+      - name: 整理 Intel 版本机工具
+        run: bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools"
+      - run: tar cf "$RUNNER_TEMP/tools-x64.tar" -C "$RUNNER_TEMP/tools" .
+      - uses: actions/upload-artifact@v4
+        with: { name: tools-x64, path: "${{ runner.temp }}/tools-x64.tar", retention-days: 1 }
+
+  build:
+    needs: [handshake, tools-x64]
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with: { path: .open-key, key: "open-${{ github.run_id }}", fail-on-cache-miss: true }
+      - name: 解开源码
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          # 保留一份供加密产物，不打印
+          mv .open-key "$RUNNER_TEMP/.open-key"
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "desktop/src-tauri -> target" }
+      - name: 整理 Apple 芯片版本机工具
+        run: bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools" && tar cf "$RUNNER_TEMP/tools-arm64.tar" -C "$RUNNER_TEMP/tools" .
+      - uses: actions/download-artifact@v4
+        with: { name: tools-x64, path: "${{ runner.temp }}" }
+      - name: 组装本机服务
+        env: { TOOLS_DIR: "${{ runner.temp }}" }
+        run: bash desktop/ci/assemble-sidecar.sh
+      - name: 编译桌面端（通用版）
+        working-directory: desktop
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build --bundles app --target universal-apple-darwin
+      - name: 签名（本机签名）与检查
+        run: |
+          set +x
+          APP=$(ls -d desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app | head -1)
+          echo "APP=$PWD/$APP" >> "$GITHUB_ENV"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          lipo -archs "$APP/Contents/MacOS/"*
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist"
+          du -sh "$APP"
+      - name: 停用 Homebrew，确认安装包不依赖打包机环境
+        run: sudo mv /opt/homebrew /opt/homebrew.off
+      - name: 准备自检素材
+        run: |
+          FX="$RUNNER_TEMP/fx"; mkdir -p "$FX"; cp desktop/ci/fixtures/*.png desktop/ci/fixtures/*.pdf "$FX/"
+          if say -v '?' | grep -q '^Tingting'; then say -v Tingting -o "$FX/speech.aiff" "这是一段测试录音，合同金额为一百万元。"; echo "合同|测试|一百万" > "$FX/speech.expect";
+          else say -o "$FX/speech.aiff" "This is a test recording about the share transfer agreement."; echo "test|agreement|transfer" > "$FX/speech.expect"; fi
+          afconvert -f m4af -d aac "$FX/speech.aiff" "$FX/speech.m4a"; ls -la "$FX"
+      - run: mkdir -p "$RUNNER_TEMP/shots"
+      - name: 本机服务端到端自检（Apple 芯片）
+        run: |
+          "$APP/Contents/Resources/sidecar/node" desktop/ci/smoke.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/自检 数据" "$RUNNER_TEMP/fx" --model
+      - name: 端到端验收：扫描档案识别、看原文、清单、脱敏、真实模型起草（Apple 芯片）
+        run: |
+          "$APP/Contents/Resources/sidecar/node" desktop/ci/e2e.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/shots/e2e-arm64.json"
+      - name: 双击打开测试
+        run: bash desktop/ci/gui-test.sh "$APP" "$RUNNER_TEMP/shots"
+      - name: 生成并加密 dmg
+        run: |
+          set +x
+          set -euo pipefail
+          ST=$(mktemp -d); cp -R "$APP" "$ST/"; ln -s /Applications "$ST/Applications"
+          cp "desktop/ci/首次打开说明.txt" "$ST/"
+          hdiutil create -volname "App" -srcfolder "$ST" -ov -format UDZO "$RUNNER_TEMP/mac.dmg"
+          hdiutil verify "$RUNNER_TEMP/mac.dmg"
+          shasum -a 256 "$RUNNER_TEMP/mac.dmg" | tee "$RUNNER_TEMP/mac.sha256"
+          du -h "$RUNNER_TEMP/mac.dmg"
+          node scripts/box-crypt.mjs enc "$RUNNER_TEMP/mac.dmg" "$RUNNER_TEMP/mac.dmg.enc"
+          rm -f "$RUNNER_TEMP/mac.dmg"
+          # 摘要单独加密，避免把未加密 dmg 放到公开 artifact
+          node scripts/box-crypt.mjs enc "$RUNNER_TEMP/mac.sha256" "$RUNNER_TEMP/mac.sha256.enc"
+          rm -f "$RUNNER_TEMP/mac.sha256"
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-dmg-enc, path: "${{ runner.temp }}/mac.dmg.enc", compression-level: 0, retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-sha-enc, path: "${{ runner.temp }}/mac.sha256.enc", retention-days: 1 }
+      - name: 加密验收截图后上传
+        if: always()
+        run: |
+          set +x
+          if [[ -d "$RUNNER_TEMP/shots" ]]; then
+            tar czf "$RUNNER_TEMP/shots.tar.gz" -C "$RUNNER_TEMP" shots
+            node scripts/box-crypt.mjs enc "$RUNNER_TEMP/shots.tar.gz" "$RUNNER_TEMP/shots-arm64.tar.gz.enc"
+            rm -f "$RUNNER_TEMP/shots.tar.gz"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots-arm64-enc, path: "${{ runner.temp }}/shots-arm64.tar.gz.enc", retention-days: 1, if-no-files-found: ignore }
+
+  test-intel:
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with: { path: .open-key, key: "open-${{ github.run_id }}", fail-on-cache-miss: true }
+      - name: 解开源码
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          mv .open-key "$RUNNER_TEMP/.open-key"
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with: { name: mac-dmg-enc, path: "${{ runner.temp }}" }
+      - name: 解密 dmg
+        run: |
+          set +x
+          set -euo pipefail
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/mac.dmg.enc" "$RUNNER_TEMP/mac.dmg"
+          rm -f "$RUNNER_TEMP/mac.dmg.enc"
+      - name: 停用 Homebrew
+        run: sudo mv /usr/local/Cellar /usr/local/Cellar.off; sudo mv /usr/local/opt /usr/local/opt.off || true
+      - name: 从 dmg 安装到「应用程序」
+        run: |
+          hdiutil attach -nobrowse -mountpoint /Volumes/appimg "$RUNNER_TEMP/mac.dmg"
+          APP_SRC=$(ls -d /Volumes/appimg/*.app | head -1)
+          test -n "$APP_SRC"
+          APP_NAME=$(basename "$APP_SRC")
+          cp -R "$APP_SRC" /Applications/
+          hdiutil detach /Volumes/appimg
+          echo "APP=/Applications/$APP_NAME" >> "$GITHUB_ENV"
+          codesign --verify --deep --strict --verbose=2 "/Applications/$APP_NAME"
+          spctl -a -vv "/Applications/$APP_NAME" || echo "unsigned or not notarized (expected)"
+      - name: 准备自检素材
+        run: |
+          FX="$RUNNER_TEMP/fx"; mkdir -p "$FX"
+          cp desktop/ci/fixtures/*.png desktop/ci/fixtures/*.pdf "$FX/"
+          if say -v '?' | grep -q '^Tingting'; then say -v Tingting -o "$FX/speech.aiff" "这是一段测试录音，合同金额为一百万元。"; echo "合同|测试|一百万" > "$FX/speech.expect";
+          else say -o "$FX/speech.aiff" "This is a test recording about the share transfer agreement."; echo "test|agreement|transfer" > "$FX/speech.expect"; fi
+          afconvert -f m4af -d aac "$FX/speech.aiff" "$FX/speech.m4a"; ls -la "$FX"
+      - name: 本机服务端到端自检（Intel）
+        run: |
+          "$APP/Contents/Resources/sidecar/node" desktop/ci/smoke.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/自检 数据" "$RUNNER_TEMP/fx" --model
+      - name: 端到端验收（Intel）
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          "$APP/Contents/Resources/sidecar/node" desktop/ci/e2e.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/shots/e2e-x64.json"
+      - name: 双击打开测试（Intel）
+        run: bash desktop/ci/gui-test.sh "$APP" "$RUNNER_TEMP/shots"
+      - name: 加密验收截图
+        if: always()
+        run: |
+          set +x
+          if [[ -d "$RUNNER_TEMP/shots" ]]; then
+            tar czf "$RUNNER_TEMP/shots.tar.gz" -C "$RUNNER_TEMP" shots
+            node scripts/box-crypt.mjs enc "$RUNNER_TEMP/shots.tar.gz" "$RUNNER_TEMP/shots-x64.tar.gz.enc"
+            rm -f "$RUNNER_TEMP/shots.tar.gz"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots-x64-enc, path: "${{ runner.temp }}/shots-x64.tar.gz.enc", retention-days: 1, if-no-files-found: ignore }
+
+  test-windows:
+    needs: handshake
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with: { path: .open-key, key: "open-${{ github.run_id }}", fail-on-cache-miss: true }
+      - name: 解开源码
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+      - name: 组装与安装包同构的 Windows 本机服务
+        run: bash desktop/ci/assemble-sidecar-win.sh
+      - name: 端到端验收（Windows，数据目录含中文和空格）
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          desktop/sidecar-wtest/node.exe desktop/ci/e2e.mjs desktop/sidecar-wtest "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/shots/e2e-win.json"
+      - name: 加密验收结果
+        if: always()
+        run: |
+          set +x
+          if [[ -d "$RUNNER_TEMP/shots" ]]; then
+            tar czf "$RUNNER_TEMP/shots.tar.gz" -C "$RUNNER_TEMP" shots
+            node scripts/box-crypt.mjs enc "$RUNNER_TEMP/shots.tar.gz" "$RUNNER_TEMP/e2e-windows.tar.gz.enc"
+            rm -f "$RUNNER_TEMP/shots.tar.gz"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e-windows-enc, path: "${{ runner.temp }}/e2e-windows.tar.gz.enc", retention-days: 1, if-no-files-found: ignore }
+
+  cleanup:
+    needs: [build, test-intel, test-windows]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: 删除交换分支并作废本轮缓存
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" --delete "ex-${GITHUB_RUN_ID}" || true
+          # 列出并删除本轮 cache
+          HDR=(-H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+          CACHES=$(curl -fsS "${HDR[@]}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/caches?key=open-${GITHUB_RUN_ID}" || true)
+          python3 - <<'PY' || true
+          import json,os,urllib.request
+          raw=os.environ.get("CACHES_JSON","")
+          PY
+          for id in $(python3 -c 'import json,sys
+          try:
+            d=json.loads(sys.stdin.read() or "{}")
+            for c in d.get("actions_caches") or d.get("caches") or []:
+              i=c.get("id")
+              if i: print(i)
+          except Exception:
+            pass
+          ' <<<"$CACHES"); do
+            curl -fsS -X DELETE "${HDR[@]}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/caches/$id" || true
+          done
