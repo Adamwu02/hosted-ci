@@ -94,8 +94,10 @@ jobs:
         with: { name: tools-x64, path: "${{ runner.temp }}/tools-x64.tar", retention-days: 1 }
 
   build:
-    needs: [handshake, tools-x64]
-    runs-on: macos-15
+    # 只依赖 handshake：作业尽早进入 macOS arm64 队列。
+    # 若等 tools-x64 结束后再排队，GitHub 常在约 15 分钟未抢到 runner 时把作业取消。
+    needs: [handshake]
+    runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -123,6 +125,22 @@ jobs:
         with: { workspaces: "desktop/src-tauri -> target" }
       - name: 整理 Apple 芯片版本机工具
         run: bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools" && tar cf "$RUNNER_TEMP/tools-arm64.tar" -C "$RUNNER_TEMP/tools" .
+      - name: 等待 Intel 工具包
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts"
+          ok=0
+          for i in $(seq 1 80); do
+            hit=$(curl -fsS -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$API" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+print("yes" if any(a.get("name")=="tools-x64" and not a.get("expired") for a in d.get("artifacts") or []) else "no")')
+            if [[ "$hit" == yes ]]; then ok=1; break; fi
+            sleep 15
+          done
+          test "$ok" = 1
       - uses: actions/download-artifact@v4
         with: { name: tools-x64, path: "${{ runner.temp }}" }
       - name: 组装本机服务
