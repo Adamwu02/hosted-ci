@@ -184,9 +184,9 @@ jobs:
         run: |
           set +x
           if [[ -d "$RUNNER_TEMP/shots" ]]; then
-            tar czf "$RUNNER_TEMP/shots.tar.gz" -C "$RUNNER_TEMP" shots
-            node scripts/box-crypt.mjs enc "$RUNNER_TEMP/shots.tar.gz" "$RUNNER_TEMP/shots-arm64.tar.gz.enc"
-            rm -f "$RUNNER_TEMP/shots.tar.gz"
+            tar czf "./shots.tar.gz" -C "$RUNNER_TEMP" shots
+            node scripts/box-crypt.mjs enc "./shots.tar.gz" "$RUNNER_TEMP/shots-arm64.tar.gz.enc"
+            rm -f "./shots.tar.gz"
           fi
       - uses: actions/upload-artifact@v4
         if: always()
@@ -257,9 +257,9 @@ jobs:
         run: |
           set +x
           if [[ -d "$RUNNER_TEMP/shots" ]]; then
-            tar czf "$RUNNER_TEMP/shots.tar.gz" -C "$RUNNER_TEMP" shots
-            node scripts/box-crypt.mjs enc "$RUNNER_TEMP/shots.tar.gz" "$RUNNER_TEMP/shots-x64.tar.gz.enc"
-            rm -f "$RUNNER_TEMP/shots.tar.gz"
+            tar czf "./shots.tar.gz" -C "$RUNNER_TEMP" shots
+            node scripts/box-crypt.mjs enc "./shots.tar.gz" "$RUNNER_TEMP/shots-x64.tar.gz.enc"
+            rm -f "./shots.tar.gz"
           fi
       - uses: actions/upload-artifact@v4
         if: always()
@@ -300,9 +300,9 @@ jobs:
         run: |
           set +x
           if [[ -d "$RUNNER_TEMP/shots" ]]; then
-            tar czf "$RUNNER_TEMP/shots.tar.gz" -C "$RUNNER_TEMP" shots
-            node scripts/box-crypt.mjs enc "$RUNNER_TEMP/shots.tar.gz" "$RUNNER_TEMP/e2e-windows.tar.gz.enc"
-            rm -f "$RUNNER_TEMP/shots.tar.gz"
+            tar czf "./shots.tar.gz" -C "$RUNNER_TEMP" shots
+            node scripts/box-crypt.mjs enc "./shots.tar.gz" "$RUNNER_TEMP/e2e-windows.tar.gz.enc"
+            rm -f "./shots.tar.gz"
           fi
       - uses: actions/upload-artifact@v4
         if: always()
