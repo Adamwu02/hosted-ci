@@ -289,6 +289,7 @@ jobs:
           echo "::add-mask::$OPEN_KEY"
           rm -f .open-key
           bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
       - name: 组装与安装包同构的 Windows 本机服务
         run: bash desktop/ci/assemble-sidecar-win.sh
       - name: 端到端验收（Windows，数据目录含中文和空格）
