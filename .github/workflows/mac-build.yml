@@ -28,6 +28,8 @@ jobs:
           set +x
           set -euo pipefail
           node scripts/make-keypair.mjs "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem"
+          # orphan 分支会清掉工作区，先把解封脚本拷到临时目录
+          cp scripts/unwrap-key.mjs "$RUNNER_TEMP/unwrap-key.mjs"
           git config user.name "build-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan "ex-${GITHUB_RUN_ID}"
@@ -52,11 +54,11 @@ jobs:
           done
           test "$ok" = 1
           test -s "$RUNNER_TEMP/box.b64"
-          node scripts/unwrap-key.mjs "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/box.b64" "$GITHUB_WORKSPACE/.open-key"
+          node "$RUNNER_TEMP/unwrap-key.mjs" "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/box.b64" "$GITHUB_WORKSPACE/.open-key"
           chmod 600 "$GITHUB_WORKSPACE/.open-key"
           K=$(tr -d '\n' < "$GITHUB_WORKSPACE/.open-key")
           echo "::add-mask::$K"
-          rm -f "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem" "$RUNNER_TEMP/box.b64"
+          rm -f "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem" "$RUNNER_TEMP/box.b64" "$RUNNER_TEMP/unwrap-key.mjs"
       - uses: actions/cache/save@v4
         with:
           path: .open-key
