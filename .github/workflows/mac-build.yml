@@ -322,22 +322,33 @@ jobs:
         run: |
           set +x
           set -euo pipefail
-          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" --delete "ex-${GITHUB_RUN_ID}" || true
-          # 列出并删除本轮 cache
-          HDR=(-H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
-          CACHES=$(curl -fsS "${HDR[@]}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/caches?key=open-${GITHUB_RUN_ID}" || true)
+          # 用 API 删交换分支（本作业没有 checkout，不能直接删远程分支）
           python3 - <<'PY' || true
-          import json,os,urllib.request
-          raw=os.environ.get("CACHES_JSON","")
+          import json,os,urllib.request,urllib.error
+          token=os.environ["GITHUB_TOKEN"]
+          repo=os.environ["GITHUB_REPOSITORY"]
+          api=f"https://api.github.com/repos/{repo}"
+          hdr={"Authorization":f"Bearer {token}","Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"hosted-ci-cleanup"}
+          def req(method,url):
+              r=urllib.request.Request(url,method=method,headers=hdr)
+              try:
+                  with urllib.request.urlopen(r,timeout=30) as resp:
+                      return resp.status, resp.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+          st,body=req("GET",f"{api}/git/matching-refs/heads/ex-")
+          refs=[]
+          if st==200 and body:
+              refs=[r.get("ref","") for r in json.loads(body.decode())]
+          for ref in refs:
+              if ref.startswith("refs/heads/ex-"):
+                  req("DELETE",f"{api}/git/{ref}")
+          # 删除本轮握手缓存
+          st,body=req("GET",f"{api}/actions/caches?key=open-{os.environ.get('GITHUB_RUN_ID','')}")
+          if st==200 and body:
+              data=json.loads(body.decode())
+              for c in data.get("actions_caches") or data.get("caches") or []:
+                  i=c.get("id")
+                  if i:
+                      req("DELETE",f"{api}/actions/caches/{i}")
           PY
-          for id in $(python3 -c 'import json,sys
-          try:
-            d=json.loads(sys.stdin.read() or "{}")
-            for c in d.get("actions_caches") or d.get("caches") or []:
-              i=c.get("id")
-              if i: print(i)
-          except Exception:
-            pass
-          ' <<<"$CACHES"); do
-            curl -fsS -X DELETE "${HDR[@]}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/caches/$id" || true
-          done
