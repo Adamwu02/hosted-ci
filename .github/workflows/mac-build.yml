@@ -87,11 +87,17 @@ jobs:
           echo "::add-mask::$OPEN_KEY"
           rm -f .open-key
           bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
       - name: 整理 Intel 版本机工具
         run: bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools"
-      - run: tar cf "$RUNNER_TEMP/tools-x64.tar" -C "$RUNNER_TEMP/tools" .
+      - name: 打包并加密 Intel 工具（公开 artifact 只放密文）
+        run: |
+          set +x
+          tar cf "./tools-x64.tar" -C "$RUNNER_TEMP/tools" .
+          node scripts/box-crypt.mjs enc "./tools-x64.tar" "$RUNNER_TEMP/tools-x64.tar.enc"
+          rm -f "./tools-x64.tar"
       - uses: actions/upload-artifact@v4
-        with: { name: tools-x64, path: "${{ runner.temp }}/tools-x64.tar", retention-days: 1 }
+        with: { name: tools-x64, path: "${{ runner.temp }}/tools-x64.tar.enc", retention-days: 1 }
 
   build:
     # 只依赖 handshake：作业尽早进入 macOS arm64 队列。
@@ -141,6 +147,11 @@ jobs:
           test "$ok" = 1
       - uses: actions/download-artifact@v4
         with: { name: tools-x64, path: "${{ runner.temp }}" }
+      - name: 解密 Intel 工具
+        run: |
+          set +x
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/tools-x64.tar.enc" "$RUNNER_TEMP/tools-x64.tar"
+          rm -f "$RUNNER_TEMP/tools-x64.tar.enc"
       - name: 组装本机服务
         env: { TOOLS_DIR: "${{ runner.temp }}" }
         run: bash desktop/ci/assemble-sidecar.sh
@@ -360,6 +371,22 @@ jobs:
           for ref in refs:
               if ref.startswith("refs/heads/ex-"):
                   req("DELETE",f"{api}/git/{ref}")
+          # 删除中间 artifact：本轮只留加密 dmg 与摘要（本机下载后再处理），之前各轮的全部删除
+          run_id=os.environ.get("GITHUB_RUN_ID","")
+          page=1
+          while True:
+              st,body=req("GET",f"{api}/actions/artifacts?per_page=100&page={page}")
+              if st!=200 or not body:
+                  break
+              arts=json.loads(body.decode()).get("artifacts") or []
+              if not arts:
+                  break
+              for a in arts:
+                  same=str((a.get("workflow_run") or {}).get("id",""))==run_id
+                  keep=same and a.get("name") in ("mac-dmg-enc","mac-sha-enc")
+                  if not keep:
+                      req("DELETE",f"{api}/actions/artifacts/{a.get('id')}")
+              page+=1
           # 删除本轮握手缓存
           st,body=req("GET",f"{api}/actions/caches?key=open-{os.environ.get('GITHUB_RUN_ID','')}")
           if st==200 and body:
