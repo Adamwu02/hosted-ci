@@ -63,6 +63,7 @@ jobs:
         with:
           path: .open-key
           key: open-${{ github.run_id }}
+          enableCrossOsArchive: true
 
   tools-x64:
     needs: handshake
@@ -73,7 +74,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - uses: actions/cache/restore@v4
-        with: { path: .open-key, key: "open-${{ github.run_id }}", fail-on-cache-miss: true }
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
       - name: 解开源码
         run: |
           set +x
@@ -97,7 +102,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - uses: actions/cache/restore@v4
-        with: { path: .open-key, key: "open-${{ github.run_id }}", fail-on-cache-miss: true }
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
       - name: 解开源码
         run: |
           set +x
@@ -192,7 +201,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - uses: actions/cache/restore@v4
-        with: { path: .open-key, key: "open-${{ github.run_id }}", fail-on-cache-miss: true }
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
       - name: 解开源码
         run: |
           set +x
@@ -263,7 +276,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - uses: actions/cache/restore@v4
-        with: { path: .open-key, key: "open-${{ github.run_id }}", fail-on-cache-miss: true }
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
       - name: 解开源码
         run: |
           set +x
