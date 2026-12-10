@@ -66,6 +66,8 @@ jobs:
           enableCrossOsArchive: true
 
   tools-x64:
+    # 暂停：build 改在 macos-15-intel 上自建 x64 工具，避免与 build 抢同一池
+    if: false
     needs: handshake
     runs-on: macos-15-intel
     timeout-minutes: 40
@@ -100,10 +102,10 @@ jobs:
         with: { name: tools-x64, path: "${{ runner.temp }}/tools-x64.tar.enc", retention-days: 1 }
 
   build:
-    # 只依赖 handshake：作业尽早进入 macOS arm64 队列。
-    # 若等 tools-x64 结束后再排队，GitHub 常在约 15 分钟未抢到 runner 时把作业取消。
+    # Apple 芯片 hosted runner 常 15 分钟分不到被取消；改在能分到的 Intel 机上打 universal。
+    # arm64 随包工具用源码内 desktop/ci/tools-arm64-cache.tar；x64 工具本机 brew 现编。
     needs: [handshake]
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -129,29 +131,14 @@ jobs:
         with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: "desktop/src-tauri -> target" }
-      - name: 整理 Apple 芯片版本机工具
-        run: bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools" && tar cf "$RUNNER_TEMP/tools-arm64.tar" -C "$RUNNER_TEMP/tools" .
-      - name: 等待 Intel 工具包
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: 整理 Intel 工具
+        run: bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools" && tar cf "$RUNNER_TEMP/tools-x64.tar" -C "$RUNNER_TEMP/tools" .
+      - name: 准备 Apple 芯片工具缓存
         run: |
-          set +x
           set -euo pipefail
-          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts"
-          ok=0
-          for i in $(seq 1 80); do
-            hit=$(curl -fsS -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$API" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if any(a.get("name")=="tools-x64" and not a.get("expired") for a in d.get("artifacts") or []) else "no")')
-            if [[ "$hit" == yes ]]; then ok=1; break; fi
-            sleep 15
-          done
-          test "$ok" = 1
-      - uses: actions/download-artifact@v4
-        with: { name: tools-x64, path: "${{ runner.temp }}" }
-      - name: 解密 Intel 工具
-        run: |
-          set +x
-          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/tools-x64.tar.enc" "$RUNNER_TEMP/tools-x64.tar"
-          rm -f "$RUNNER_TEMP/tools-x64.tar.enc"
+          test -s desktop/ci/tools-arm64-cache.tar
+          cp desktop/ci/tools-arm64-cache.tar "$RUNNER_TEMP/tools-arm64.tar"
+          tar tf "$RUNNER_TEMP/tools-arm64.tar" | grep -q '^\./bin-arm64/tesseract$'
       - name: 组装本机服务
         env: { TOOLS_DIR: "${{ runner.temp }}" }
         run: bash desktop/ci/assemble-sidecar.sh
@@ -171,7 +158,11 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist"
           du -sh "$APP"
       - name: 停用 Homebrew，确认安装包不依赖打包机环境
-        run: sudo mv /opt/homebrew /opt/homebrew.off
+        run: |
+          set -euo pipefail
+          if [ -d /opt/homebrew ]; then sudo mv /opt/homebrew /opt/homebrew.off; fi
+          if [ -d /usr/local/Cellar ]; then sudo mv /usr/local/Cellar /usr/local/Cellar.off; fi
+          if [ -d /usr/local/opt ]; then sudo mv /usr/local/opt /usr/local/opt.off; fi
       - name: 准备自检素材
         run: |
           FX="$RUNNER_TEMP/fx"; mkdir -p "$FX"; cp desktop/ci/fixtures/*.png desktop/ci/fixtures/*.pdf "$FX/"
@@ -179,10 +170,10 @@ jobs:
           else say -o "$FX/speech.aiff" "This is a test recording about the share transfer agreement."; echo "test|agreement|transfer" > "$FX/speech.expect"; fi
           afconvert -f m4af -d aac "$FX/speech.aiff" "$FX/speech.m4a"; ls -la "$FX"
       - run: mkdir -p "$RUNNER_TEMP/shots"
-      - name: 本机服务端到端自检（Apple 芯片）
+      - name: 本机服务端到端自检（打包机）
         run: |
           "$APP/Contents/Resources/sidecar/node" desktop/ci/smoke.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/自检 数据" "$RUNNER_TEMP/fx" --model
-      - name: 端到端验收：扫描档案识别、看原文、清单、脱敏、真实模型起草（Apple 芯片）
+      - name: 端到端验收：扫描档案识别、看原文、清单、脱敏、真实模型起草（打包机）
         run: |
           "$APP/Contents/Resources/sidecar/node" desktop/ci/e2e.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/shots/e2e-arm64.json"
       - name: 双击打开测试
@@ -295,7 +286,7 @@ jobs:
   test-windows:
     needs: handshake
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run: { shell: bash }
     steps:
@@ -323,6 +314,16 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/shots"
           desktop/sidecar-wtest/node.exe desktop/ci/e2e.mjs desktop/sidecar-wtest "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/shots/e2e-win.json"
+      - name: 打 Windows 安装包（与本机交付包同一套源码、配置和安装钩子），用于安装/升级/卸载验收
+        run: |
+          rm -rf desktop/sidecar-win && cp -R desktop/sidecar-wtest desktop/sidecar-win
+          npm ci --prefix desktop --no-audit --no-fund
+          cd desktop && npx tauri build --bundles nsis
+      - name: 安装 / 覆盖旧版 / 运行中升级 / 卸载 验收
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem desktop/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          pwsh -NoProfile -File desktop/ci/win-install-test.ps1 -Installer $exe.FullName -Report "$env:RUNNER_TEMP/shots/win-install.json"
       - name: 加密验收结果
         if: always()
         run: |
