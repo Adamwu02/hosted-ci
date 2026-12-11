@@ -132,7 +132,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: "desktop/src-tauri -> target" }
       - name: 整理 Intel 工具
-        run: bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools" && tar cf "$RUNNER_TEMP/tools-x64.tar" -C "$RUNNER_TEMP/tools" .
+        run: |
+          set -euo pipefail
+          if [ -s desktop/ci/tools-x64-cache.tar ]; then
+            cp desktop/ci/tools-x64-cache.tar "$RUNNER_TEMP/tools-x64.tar"
+            tar tf "$RUNNER_TEMP/tools-x64.tar" | grep -q '^\./bin-x64/tesseract$'
+            echo "using desktop/ci/tools-x64-cache.tar"
+          else
+            bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools"
+            tar cf "$RUNNER_TEMP/tools-x64.tar" -C "$RUNNER_TEMP/tools" .
+          fi
       - name: 准备 Apple 芯片工具缓存
         run: |
           set -euo pipefail
