@@ -1,30 +1,45 @@
 #!/bin/bash
 # 在已 checkout 的仓库根目录运行。需要环境变量 OPEN_KEY。解开后删除密文和口令文件。
-# 只拼接本次连续的 src.enc.part00..partN（到第一个缺失为止），忽略更高编号的残留旧分片。
+# 按编号连续拼接：从 0 起直到第一个缺失；忽略更高编号的残留旧分片。
 set +x
 set -euo pipefail
 : "${OPEN_KEY:?}"
 echo "::add-mask::$OPEN_KEY"
 TMP="${RUNNER_TEMP:-/tmp}"
-# macOS 的 base64 用 -D，Linux/Git Bash 用 -d
 if base64 -d </dev/null 2>/dev/null; then B64DEC=(base64 -d); else B64DEC=(base64 -D); fi
+declare -A HAVE=()
+for f in src.enc.part*; do
+  [[ -e "$f" ]] || continue
+  [[ -s "$f" ]] || continue
+  if [[ "$f" =~ ^src\.enc\.part([0-9]+)$ ]]; then
+    HAVE["$((10#${BASH_REMATCH[1]}))"]=1
+  fi
+done
 parts=()
 i=0
-while true; do
-  f=$(printf 'src.enc.part%02d' "$i")
-  if [[ ! -s "$f" ]]; then
-    break
+while [[ -n "${HAVE[$i]+x}" ]]; do
+  f=""
+  for cand in src.enc.part$(printf "%03d" "$i") src.enc.part$(printf "%02d" "$i") src.enc.part$i; do
+    if [[ -s "$cand" ]]; then f="$cand"; break; fi
+  done
+  if [[ -z "$f" ]]; then
+    for cand in src.enc.part*; do
+      [[ -s "$cand" ]] || continue
+      if [[ "$cand" =~ ^src\.enc\.part([0-9]+)$ ]] && [[ "$((10#${BASH_REMATCH[1]}))" -eq "$i" ]]; then
+        f="$cand"; break
+      fi
+    done
   fi
+  [[ -n "$f" ]] || { echo "missing part file for index $i" >&2; exit 1; }
   parts+=("$f")
   i=$((i + 1))
 done
 if [[ ${#parts[@]} -eq 0 ]]; then
-  echo "没有找到 src.enc.part00" >&2
+  echo "没有找到 src.enc.part0*" >&2
   exit 1
 fi
-echo "unlock parts: ${#parts[@]} (part00..part$(printf '%02d' $((${#parts[@]} - 1))))"
+echo "unlock parts: ${#parts[@]} (index 0..$((i - 1)))"
 cat "${parts[@]}" | "${B64DEC[@]}" > "$TMP/src.enc"
-# 归档写到当前目录：Windows 上 GNU tar 会把 D:/path 当成「主机:文件」
 node scripts/box-crypt.mjs dec "$TMP/src.enc" "./src.tar.gz"
 rm -f "$TMP/src.enc" src.enc.part*
 tar -xzf "./src.tar.gz"
