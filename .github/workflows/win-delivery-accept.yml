@@ -1,0 +1,164 @@
+# 只安装并诊断已有 Windows 交付包；不重新构建安装包。
+name: win-delivery-accept
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: win-delivery-accept
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 登记一次性公钥
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          node scripts/make-keypair.mjs "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem"
+          cp scripts/unwrap-key.mjs "$RUNNER_TEMP/unwrap-key.mjs"
+          git config user.name "build-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan "ex-${GITHUB_RUN_ID}"
+          git rm -rf --quiet . || true
+          mkdir -p exchange
+          cp "$RUNNER_TEMP/pub.pem" exchange/pub.pem
+          git add exchange/pub.pem
+          git commit -m "exchange"
+          git push -u origin "ex-${GITHUB_RUN_ID}"
+      - name: 等待开包
+        run: |
+          set +x
+          set -euo pipefail
+          ok=0
+          for i in $(seq 1 240); do
+            if git fetch origin "ex-${GITHUB_RUN_ID}" --depth=10 && git cat-file -e "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" 2>/dev/null; then
+              git show "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" > "$RUNNER_TEMP/box.b64"
+              ok=1
+              break
+            fi
+            sleep 15
+          done
+          test "$ok" = 1
+          test -s "$RUNNER_TEMP/box.b64"
+          node "$RUNNER_TEMP/unwrap-key.mjs" "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/box.b64" "$GITHUB_WORKSPACE/.open-key"
+          chmod 600 "$GITHUB_WORKSPACE/.open-key"
+          K=$(tr -d '\n' < "$GITHUB_WORKSPACE/.open-key")
+          echo "::add-mask::$K"
+          rm -f "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem" "$RUNNER_TEMP/box.b64" "$RUNNER_TEMP/unwrap-key.mjs"
+      - uses: actions/cache/save@v4
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          enableCrossOsArchive: true
+
+  install-accept:
+    needs: handshake
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - name: 解开交付安装包并校验 sha256
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          if base64 -d </dev/null 2>/dev/null; then B64DEC=(base64 -d); else B64DEC=(base64 -D); fi
+          parts=()
+          i=0
+          while :; do
+            f=""
+            for cand in "delivery/win051.enc.part$(printf '%03d' "$i")" "delivery/win051.enc.part$i"; do
+              if [ -s "$cand" ]; then f="$cand"; break; fi
+            done
+            if [ -z "$f" ]; then break; fi
+            parts+=("$f")
+            i=$((i + 1))
+          done
+          echo "parts=${#parts[@]}"
+          test "${#parts[@]}" -gt 0
+          cat "${parts[@]}" | "${B64DEC[@]}" > "$RUNNER_TEMP/win051.exe.enc"
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/win051.exe.enc" "$RUNNER_TEMP/win051-setup.exe"
+          rm -f "$RUNNER_TEMP/win051.exe.enc"
+          GOT=$(sha256sum "$RUNNER_TEMP/win051-setup.exe" | awk '{print $1}')
+          echo "sha256=$GOT"
+          test "$GOT" = "ad1691f3dd84a71a2e82b32eb581fcc6a4f5c03c62bdb0bd341cf3c2574cb9dc"
+          BYTES=$(wc -c < "$RUNNER_TEMP/win051-setup.exe" | tr -d ' ')
+          echo "bytes=$BYTES"
+          test "$BYTES" = "311457241"
+      - name: 安装验收（诊断版：拆开第1项三条件 + 失败时 server.log）
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/shots" | Out-Null
+          pwsh -NoProfile -File scripts/overlays/win-install-test-diag.ps1 -Installer "$env:RUNNER_TEMP/win051-setup.exe" -Report "$env:RUNNER_TEMP/shots/win-install.json"
+      - name: 打包诊断结果（明文 JSON/日志，仅本轮 artifact）
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          cp -f "$RUNNER_TEMP/shots/"* "$RUNNER_TEMP/out/" 2>/dev/null || true
+          # also grab any copied server-log
+          ls -la "$RUNNER_TEMP/shots" || true
+          tar czf "$RUNNER_TEMP/win-delivery-accept.tgz" -C "$RUNNER_TEMP" out shots 2>/dev/null || tar czf "$RUNNER_TEMP/win-delivery-accept.tgz" -C "$RUNNER_TEMP" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: win-delivery-accept
+          path: ${{ runner.temp }}/win-delivery-accept.tgz
+          retention-days: 2
+          if-no-files-found: warn
+
+  cleanup:
+    needs: [install-accept]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 删除交换分支
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          python3 - <<'PY' || true
+          import json,os,urllib.request,urllib.error
+          token=os.environ["GITHUB_TOKEN"]
+          repo=os.environ["GITHUB_REPOSITORY"]
+          api=f"https://api.github.com/repos/{repo}"
+          hdr={"Authorization":f"Bearer {token}","Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"hosted-ci-cleanup"}
+          def req(method,url):
+              r=urllib.request.Request(url,method=method,headers=hdr)
+              try:
+                  with urllib.request.urlopen(r,timeout=30) as resp:
+                      return resp.status, resp.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+          run_id=os.environ.get("GITHUB_RUN_ID","")
+          if run_id:
+              req("DELETE", f"{api}/git/refs/heads/ex-{run_id}")
+          PY
