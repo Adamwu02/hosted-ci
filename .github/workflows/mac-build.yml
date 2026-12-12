@@ -44,7 +44,7 @@ jobs:
           set +x
           set -euo pipefail
           ok=0
-          for i in $(seq 1 80); do
+          for i in $(seq 1 240); do
             if git fetch origin "ex-${GITHUB_RUN_ID}" --depth=10 && git cat-file -e "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" 2>/dev/null; then
               git show "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" > "$RUNNER_TEMP/box.b64"
               ok=1
@@ -139,7 +139,7 @@ jobs:
           set -euo pipefail
           API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts"
           ok=0
-          for i in $(seq 1 80); do
+          for i in $(seq 1 240); do
             hit=$(curl -fsS -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$API" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if any(a.get("name")=="tools-x64" and not a.get("expired") for a in d.get("artifacts") or []) else "no")')
             if [[ "$hit" == yes ]]; then ok=1; break; fi
             sleep 15
@@ -323,7 +323,7 @@ jobs:
           cp -f scripts/overlays/windows-hooks.nsh desktop/src-tauri/windows-hooks.nsh
           cp -f scripts/overlays/win-install-test.ps1 desktop/ci/win-install-test.ps1
           echo "overlays applied"
-          grep -nE 'ExpectVersion|ProductExe|StrCpy \$INSTDIR' desktop/ci/win-install-test.ps1 desktop/src-tauri/windows-hooks.nsh | head -20
+          grep -nE 'ExpectVersion|ProductExe|StrCpy \$INSTDIR' desktop/ci/win-install-test.ps1 desktop/src-tauri/windows-hooks.nsh | head -20|          grep -nE 'ExpectVersion|ProductExe|StrCpy \$INSTDIR' desktop/ci/win-install-test.ps1 desktop/src-tauri/windows-hooks.nsh | head -20|          grep -nE 'ExpectVersion|ProductExe|StrCpy \$INSTDIR' desktop/ci/win-install-test.ps1 desktop/src-tauri/windows-hooks.nsh | head -20
       - name: 组装与安装包同构的 Windows 本机服务
         run: bash desktop/ci/assemble-sidecar-win.sh
       - name: 端到端验收（Windows，数据目录含中文和空格）
@@ -405,4 +405,11 @@ jobs:
                       req("DELETE",f"{api}/actions/artifacts/{a.get('id')}")
               page+=1
           # 删除本轮握手缓存
-          st,body=req("GET",f"{a[+355 bytes at .content[1].resource.text]
+          st,body=req("GET",f"{api}/actions/caches?key=open-{os.environ.get('GITHUB_RUN_ID','')}")
+          if st==200 and body:
+              data=json.loads(body.decode())
+              for c in data.get("actions_caches") or data.get("caches") or []:
+                  i=c.get("id")
+                  if i:
+                      req("DELETE",f"{api}/actions/caches/{i}")
+          PY
