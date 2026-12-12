@@ -66,8 +66,6 @@ jobs:
           enableCrossOsArchive: true
 
   tools-x64:
-    # 暂停：build 改在 macos-15-intel 上自建 x64 工具，避免与 build 抢同一池
-    if: false
     needs: handshake
     runs-on: macos-15-intel
     timeout-minutes: 40
@@ -102,10 +100,10 @@ jobs:
         with: { name: tools-x64, path: "${{ runner.temp }}/tools-x64.tar.enc", retention-days: 1 }
 
   build:
-    # Apple 芯片 hosted runner 常 15 分钟分不到被取消；改在能分到的 Intel 机上打 universal。
-    # arm64 随包工具用源码内 desktop/ci/tools-arm64-cache.tar；x64 工具本机 brew 现编。
+    # 只依赖 handshake：作业尽早进入 macOS arm64 队列。
+    # 若等 tools-x64 结束后再排队，GitHub 常在约 15 分钟未抢到 runner 时把作业取消。
     needs: [handshake]
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -131,23 +129,29 @@ jobs:
         with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: "desktop/src-tauri -> target" }
-      - name: 整理 Intel 工具
+      - name: 整理 Apple 芯片版本机工具
+        run: bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools" && tar cf "$RUNNER_TEMP/tools-arm64.tar" -C "$RUNNER_TEMP/tools" .
+      - name: 等待 Intel 工具包
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set +x
           set -euo pipefail
-          if [ -s desktop/ci/tools-x64-cache.tar ]; then
-            cp desktop/ci/tools-x64-cache.tar "$RUNNER_TEMP/tools-x64.tar"
-            tar tf "$RUNNER_TEMP/tools-x64.tar" | grep -q '^\./bin-x64/tesseract$'
-            echo "using desktop/ci/tools-x64-cache.tar"
-          else
-            bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools"
-            tar cf "$RUNNER_TEMP/tools-x64.tar" -C "$RUNNER_TEMP/tools" .
-          fi
-      - name: 准备 Apple 芯片工具缓存
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts"
+          ok=0
+          for i in $(seq 1 80); do
+            hit=$(curl -fsS -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$API" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("yes" if any(a.get("name")=="tools-x64" and not a.get("expired") for a in d.get("artifacts") or []) else "no")')
+            if [[ "$hit" == yes ]]; then ok=1; break; fi
+            sleep 15
+          done
+          test "$ok" = 1
+      - uses: actions/download-artifact@v4
+        with: { name: tools-x64, path: "${{ runner.temp }}" }
+      - name: 解密 Intel 工具
         run: |
-          set -euo pipefail
-          test -s desktop/ci/tools-arm64-cache.tar
-          cp desktop/ci/tools-arm64-cache.tar "$RUNNER_TEMP/tools-arm64.tar"
-          tar tf "$RUNNER_TEMP/tools-arm64.tar" | grep -q '^\./bin-arm64/tesseract$'
+          set +x
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/tools-x64.tar.enc" "$RUNNER_TEMP/tools-x64.tar"
+          rm -f "$RUNNER_TEMP/tools-x64.tar.enc"
       - name: 组装本机服务
         env: { TOOLS_DIR: "${{ runner.temp }}" }
         run: bash desktop/ci/assemble-sidecar.sh
@@ -167,11 +171,7 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist"
           du -sh "$APP"
       - name: 停用 Homebrew，确认安装包不依赖打包机环境
-        run: |
-          set -euo pipefail
-          if [ -d /opt/homebrew ]; then sudo mv /opt/homebrew /opt/homebrew.off; fi
-          if [ -d /usr/local/Cellar ]; then sudo mv /usr/local/Cellar /usr/local/Cellar.off; fi
-          if [ -d /usr/local/opt ]; then sudo mv /usr/local/opt /usr/local/opt.off; fi
+        run: sudo mv /opt/homebrew /opt/homebrew.off
       - name: 准备自检素材
         run: |
           FX="$RUNNER_TEMP/fx"; mkdir -p "$FX"; cp desktop/ci/fixtures/*.png desktop/ci/fixtures/*.pdf "$FX/"
@@ -179,10 +179,10 @@ jobs:
           else say -o "$FX/speech.aiff" "This is a test recording about the share transfer agreement."; echo "test|agreement|transfer" > "$FX/speech.expect"; fi
           afconvert -f m4af -d aac "$FX/speech.aiff" "$FX/speech.m4a"; ls -la "$FX"
       - run: mkdir -p "$RUNNER_TEMP/shots"
-      - name: 本机服务端到端自检（打包机）
+      - name: 本机服务端到端自检（Apple 芯片）
         run: |
           "$APP/Contents/Resources/sidecar/node" desktop/ci/smoke.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/自检 数据" "$RUNNER_TEMP/fx" --model
-      - name: 端到端验收：扫描档案识别、看原文、清单、脱敏、真实模型起草（打包机）
+      - name: 端到端验收：扫描档案识别、看原文、清单、脱敏、真实模型起草（Apple 芯片）
         run: |
           "$APP/Contents/Resources/sidecar/node" desktop/ci/e2e.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/shots/e2e-arm64.json"
       - name: 双击打开测试
@@ -317,6 +317,13 @@ jobs:
           rm -f .open-key
           bash scripts/unlock.sh
           echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+      - name: 套用 Windows 安装钩子与安装验收脚本（与交付源码同步）
+        run: |
+          set -euo pipefail
+          cp -f scripts/overlays/windows-hooks.nsh desktop/src-tauri/windows-hooks.nsh
+          cp -f scripts/overlays/win-install-test.ps1 desktop/ci/win-install-test.ps1
+          echo "overlays applied"
+          grep -n "ExpectVersion\|ProductExe\|StrCpy \\$INSTDIR" desktop/ci/win-install-test.ps1 desktop/src-tauri/windows-hooks.nsh | head -20
       - name: 组装与安装包同构的 Windows 本机服务
         run: bash desktop/ci/assemble-sidecar-win.sh
       - name: 端到端验收（Windows，数据目录含中文和空格）
