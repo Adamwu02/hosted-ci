@@ -323,7 +323,7 @@ jobs:
           cp -f scripts/overlays/windows-hooks.nsh desktop/src-tauri/windows-hooks.nsh
           cp -f scripts/overlays/win-install-test.ps1 desktop/ci/win-install-test.ps1
           echo "overlays applied"
-          grep -n "ExpectVersion\|ProductExe\|StrCpy \\$INSTDIR" desktop/ci/win-install-test.ps1 desktop/src-tauri/windows-hooks.nsh | head -20
+          grep -nE 'ExpectVersion|ProductExe|StrCpy \$INSTDIR' desktop/ci/win-install-test.ps1 desktop/src-tauri/windows-hooks.nsh | head -20
       - name: 组装与安装包同构的 Windows 本机服务
         run: bash desktop/ci/assemble-sidecar-win.sh
       - name: 端到端验收（Windows，数据目录含中文和空格）
@@ -405,11 +405,4 @@ jobs:
                       req("DELETE",f"{api}/actions/artifacts/{a.get('id')}")
               page+=1
           # 删除本轮握手缓存
-          st,body=req("GET",f"{api}/actions/caches?key=open-{os.environ.get('GITHUB_RUN_ID','')}")
-          if st==200 and body:
-              data=json.loads(body.decode())
-              for c in data.get("actions_caches") or data.get("caches") or []:
-                  i=c.get("id")
-                  if i:
-                      req("DELETE",f"{api}/actions/caches/{i}")
-          PY
+          st,body=req("GET",f"{a[+355 bytes at .content[1].resource.text]
