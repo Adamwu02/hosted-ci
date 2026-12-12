@@ -6,8 +6,7 @@
 ; 2. 删除旧版本的本机服务目录（sidecar），新版本文件随后完整写入，不留任何旧文件；
 ; 3. 旧版本的数据目录（%APPDATA%\com.weilaibite.zaian.feisu）新版本不读取、不迁移。
 ;
-; 注意：主程序文件名为 Cargo 包名 zaian-desktop.exe（快捷方式显示名仍是产品名）。
-; 旧版若装在「应用和功能」登记的自选目录，升级时一律改装到 ZaiAnDesktop，并清掉旧目录的 sidecar。
+; 主程序文件名为 Cargo 包名 zaian-desktop.exe（快捷方式显示名仍是产品名）。
 
 !macro ZAIAN_KILL_OLD DIR
   nsExec::Exec 'taskkill /F /T /IM "zaian-desktop.exe"'
@@ -19,8 +18,10 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
-  ; 无论旧版装在哪，新版固定装到纯英文目录（含从中文自选目录升级）
-  StrCpy $INSTDIR "$LOCALAPPDATA\ZaiAnDesktop"
+  ; 仅当安装器落在默认中文产品名路径时，改到纯英文 ZaiAnDesktop；用户自选目录不改
+  ${If} $INSTDIR == "$LOCALAPPDATA\${PRODUCTNAME}"
+    StrCpy $INSTDIR "$LOCALAPPDATA\ZaiAnDesktop"
+  ${EndIf}
   !insertmacro ZAIAN_KILL_OLD "$LOCALAPPDATA\ZaiAnDesktop"
   !insertmacro ZAIAN_KILL_OLD "$LOCALAPPDATA\${PRODUCTNAME}"
   !insertmacro ZAIAN_KILL_OLD "$INSTDIR"
