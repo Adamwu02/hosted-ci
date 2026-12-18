@@ -1,0 +1,187 @@
+# 公开仓库编排（只做 Windows 验收）：仓库内只有工作流和密文。开包密钥不进仓库、不作为触发参数（公开运行页会显示输入）。
+# 与 mac-build.yml 完全独立：各自握手、各自并发分组，互不等待、互不取消。
+# 只安装并诊断已有 Windows 交付包的流程另见 win-delivery-accept.yml。
+name: windows-test
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-test
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 登记一次性公钥
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          node scripts/make-keypair.mjs "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem"
+          # orphan 分支会清掉工作区，先把解封脚本拷到临时目录
+          cp scripts/unwrap-key.mjs "$RUNNER_TEMP/unwrap-key.mjs"
+          git config user.name "build-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan "ex-${GITHUB_RUN_ID}"
+          git rm -rf --quiet . || true
+          mkdir -p exchange
+          cp "$RUNNER_TEMP/pub.pem" exchange/pub.pem
+          git add exchange/pub.pem
+          git commit -m "exchange"
+          git push -u origin "ex-${GITHUB_RUN_ID}"
+      - name: 等待开包
+        run: |
+          set +x
+          set -euo pipefail
+          ok=0
+          for i in $(seq 1 240); do
+            if git fetch origin "ex-${GITHUB_RUN_ID}" --depth=10 && git cat-file -e "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" 2>/dev/null; then
+              git show "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" > "$RUNNER_TEMP/box.b64"
+              ok=1
+              break
+            fi
+            sleep 15
+          done
+          test "$ok" = 1
+          test -s "$RUNNER_TEMP/box.b64"
+          node "$RUNNER_TEMP/unwrap-key.mjs" "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/box.b64" "$GITHUB_WORKSPACE/.open-key"
+          chmod 600 "$GITHUB_WORKSPACE/.open-key"
+          K=$(tr -d '\n' < "$GITHUB_WORKSPACE/.open-key")
+          echo "::add-mask::$K"
+          rm -f "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem" "$RUNNER_TEMP/box.b64" "$RUNNER_TEMP/unwrap-key.mjs"
+      - uses: actions/cache/save@v4
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          enableCrossOsArchive: true
+
+  test-windows:
+    needs: handshake
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - name: 解开源码
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+
+      - name: 套用 Windows 安装钩子与安装验收脚本（与交付源码同步）
+        run: |
+          set -euo pipefail
+          cp -f scripts/overlays/windows-hooks.nsh desktop/src-tauri/windows-hooks.nsh
+          cp -f scripts/overlays/win-install-test.ps1 desktop/ci/win-install-test.ps1
+          echo "overlays applied"
+          grep -nE 'ExpectVersion|ProductExe|StrCpy \$INSTDIR' desktop/ci/win-install-test.ps1 desktop/src-tauri/windows-hooks.nsh | head -20
+      - name: 组装与安装包同构的 Windows 本机服务
+        run: bash desktop/ci/assemble-sidecar-win.sh
+      - name: 端到端验收（Windows，数据目录含中文和空格）
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          desktop/sidecar-wtest/node.exe desktop/ci/e2e.mjs desktop/sidecar-wtest "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/shots/e2e-win.json"
+      - name: 打 Windows 安装包（与本机交付包同一套源码、配置和安装钩子），用于安装/升级/卸载验收
+        run: |
+          rm -rf desktop/sidecar-win && cp -R desktop/sidecar-wtest desktop/sidecar-win
+          npm ci --prefix desktop --no-audit --no-fund
+          cd desktop && npx tauri build --bundles nsis
+      - name: 安装 / 覆盖旧版 / 运行中升级 / 卸载 验收
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem desktop/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          pwsh -NoProfile -File desktop/ci/win-install-test.ps1 -Installer $exe.FullName -Report "$env:RUNNER_TEMP/shots/win-install.json"
+      - name: 加密验收结果
+        if: always()
+        run: |
+          set +x
+          if [[ -d "$RUNNER_TEMP/shots" ]]; then
+            tar czf "./shots.tar.gz" -C "$RUNNER_TEMP" shots
+            node scripts/box-crypt.mjs enc "./shots.tar.gz" "$RUNNER_TEMP/e2e-windows.tar.gz.enc"
+            rm -f "./shots.tar.gz"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e-windows-enc, path: "${{ runner.temp }}/e2e-windows.tar.gz.enc", retention-days: 1, if-no-files-found: ignore }
+
+  cleanup:
+    needs: [test-windows]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: 删除本轮交换分支并作废本轮缓存
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          # 用 API 删交换分支（本作业没有 checkout，不能直接删远程分支）
+          python3 - <<'PY' || true
+          import json,os,urllib.request,urllib.error
+          token=os.environ["GITHUB_TOKEN"]
+          repo=os.environ["GITHUB_REPOSITORY"]
+          api=f"https://api.github.com/repos/{repo}"
+          hdr={"Authorization":f"Bearer {token}","Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"hosted-ci-cleanup"}
+          def req(method,url):
+              r=urllib.request.Request(url,method=method,headers=hdr)
+              try:
+                  with urllib.request.urlopen(r,timeout=30) as resp:
+                      return resp.status, resp.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+          # 只删本轮自己的交换分支；Mac 打包可能同时在跑，不能按 ex-* 全部删除
+          run_id=os.environ.get("GITHUB_RUN_ID","")
+          if run_id:
+              req("DELETE", f"{api}/git/refs/heads/ex-{run_id}")
+          # 删除本轮中间 artifact：本轮只留加密的 Windows 验收结果；其他运行（含 Mac 打包）的 artifact 不动
+          page=1
+          while True:
+              st,body=req("GET",f"{api}/actions/artifacts?per_page=100&page={page}")
+              if st!=200 or not body:
+                  break
+              arts=json.loads(body.decode()).get("artifacts") or []
+              if not arts:
+                  break
+              for a in arts:
+                  same=str((a.get("workflow_run") or {}).get("id",""))==run_id
+                  keep=(not same) or a.get("name") in ("e2e-windows-enc",)
+                  if not keep:
+                      req("DELETE",f"{api}/actions/artifacts/{a.get('id')}")
+              page+=1
+          # 删除本轮握手缓存
+          st,body=req("GET",f"{api}/actions/caches?key=open-{os.environ.get('GITHUB_RUN_ID','')}")
+          if st==200 and body:
+              data=json.loads(body.decode())
+              for c in data.get("actions_caches") or data.get("caches") or []:
+                  i=c.get("id")
+                  if i:
+                      req("DELETE",f"{api}/actions/caches/{i}")
+          PY
