@@ -17,7 +17,7 @@ for i in 0 1 2 3; do
   parts+=("$f")
 done
 echo "unlock parts: ${#parts[@]} (src.enc.part000..src.enc.part003)"
-cat "${parts[@]}" | "${B64DEC[@]}" > "$TMP/src.enc"
+cat "${parts[@]}" | tr -d '\r' | "${B64DEC[@]}" > "$TMP/src.enc"
 node scripts/box-crypt.mjs dec "$TMP/src.enc" "./src.archive"
 rm -f "$TMP/src.enc" src.enc.part000 src.enc.part001 src.enc.part002 src.enc.part003
 # 源码归档为 tar.xz（或 tar.gz），用 Python 标准库解开，不依赖系统 xz
