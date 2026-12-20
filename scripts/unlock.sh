@@ -39,3 +39,13 @@ if [ -f .ci-seal-pass ]; then
   fi
   export SEAL_PASS
 fi
+if [ -f .tauri-updater.key ]; then
+  mv .tauri-updater.key "$TMP/.tauri-updater.key"
+  chmod 600 "$TMP/.tauri-updater.key"
+  KEY_PATH="$TMP/.tauri-updater.key"
+  if command -v cygpath >/dev/null 2>&1; then KEY_PATH=$(cygpath -w "$KEY_PATH"); fi
+  if [ -n "${GITHUB_ENV:-}" ]; then
+    echo "TAURI_SIGNING_PRIVATE_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+    echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" >> "$GITHUB_ENV"
+  fi
+fi
