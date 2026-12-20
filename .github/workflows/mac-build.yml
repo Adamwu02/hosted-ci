@@ -171,6 +171,19 @@ jobs:
         with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: "desktop/src-tauri -> target" }
+      - name: 取回开源工具缓存（香港 OSS 临时缓存，校验 SHA256）
+        run: |
+          set -euo pipefail
+          mkdir -p desktop/ci
+          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/_ci-cache"
+          if [ ! -s desktop/ci/tools-x64-cache.tar ]; then
+            curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o desktop/ci/tools-x64-cache.tar "$base/tools-x64-cache.tar"
+          fi
+          if [ ! -s desktop/ci/tools-arm64-cache.tar ]; then
+            curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o desktop/ci/tools-arm64-cache.tar "$base/tools-arm64-cache.tar"
+          fi
+          echo "194cb3663ec507fc8ea91f242e1374dc04cf874520176c64caf8a2480461f0ec  desktop/ci/tools-x64-cache.tar" | shasum -a 256 -c -
+          echo "61386b314330eec65a7ee23d770d60c1c4106957ca897d328a7121e6fc28c7d5  desktop/ci/tools-arm64-cache.tar" | shasum -a 256 -c -
       - name: 整理 Intel 工具
         run: |
           set -euo pipefail
@@ -235,6 +248,19 @@ jobs:
           "$APP/Contents/Resources/sidecar/node" desktop/ci/e2e.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/shots/e2e-arm64.json"
       - name: 双击打开测试
         run: bash desktop/ci/gui-test.sh "$APP" "$RUNNER_TEMP/shots"
+      - name: 重新生成更新包并签名（在本机签名之后，保证与交付的 app 一致）
+        working-directory: desktop
+        run: |
+          set +x
+          set -euo pipefail
+          B=src-tauri/target/universal-apple-darwin/release/bundle/macos
+          APP=$(ls -d "$B"/*.app | head -1)
+          TGZ="$APP.tar.gz"
+          rm -f "$TGZ" "$TGZ.sig"
+          COPYFILE_DISABLE=1 tar -czf "$TGZ" -C "$B" "$(basename "$APP")"
+          npx tauri signer sign "$TGZ"
+          test -s "$TGZ.sig"
+          ls -la "$TGZ" "$TGZ.sig"
       - name: 生成并加密 dmg
         run: |
           set +x
@@ -250,10 +276,19 @@ jobs:
           # 摘要单独加密，避免把未加密 dmg 放到公开 artifact
           node scripts/box-crypt.mjs enc "$RUNNER_TEMP/mac.sha256" "$RUNNER_TEMP/mac.sha256.enc"
           rm -f "$RUNNER_TEMP/mac.sha256"
+          B=desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos
+          SIG=$(ls "$B"/*.app.tar.gz.sig | head -1)
+          test -s "$SIG"
+          node scripts/box-crypt.mjs enc "$SIG" "$RUNNER_TEMP/mac-updater.sig.enc"
+          node scripts/box-crypt.mjs enc "${SIG%.sig}" "$RUNNER_TEMP/mac-updater.app.tar.gz.enc"
       - uses: actions/upload-artifact@v4
         with: { name: mac-dmg-enc, path: "${{ runner.temp }}/mac.dmg.enc", compression-level: 0, retention-days: 1 }
       - uses: actions/upload-artifact@v4
         with: { name: mac-sha-enc, path: "${{ runner.temp }}/mac.sha256.enc", retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-sig-enc, path: "${{ runner.temp }}/mac-updater.sig.enc", retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-updater-enc, path: "${{ runner.temp }}/mac-updater.app.tar.gz.enc", compression-level: 0, retention-days: 1 }
       - name: 加密验收截图后上传
         if: always()
         run: |
@@ -383,7 +418,7 @@ jobs:
                   break
               for a in arts:
                   same=str((a.get("workflow_run") or {}).get("id",""))==run_id
-                  keep=(not same) or a.get("name") in ("mac-dmg-enc","mac-sha-enc")
+                  keep=(not same) or a.get("name") in ("mac-dmg-enc","mac-sha-enc","mac-sig-enc","mac-updater-enc")
                   if not keep:
                       req("DELETE",f"{api}/actions/artifacts/{a.get('id')}")
               page+=1

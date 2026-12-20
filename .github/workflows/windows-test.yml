@@ -115,6 +115,7 @@ jobs:
           $exe = Get-ChildItem desktop/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
           pwsh -NoProfile -File desktop/ci/win-install-test.ps1 -Installer $exe.FullName -Report "$env:RUNNER_TEMP/shots/win-install.json"
       - name: 加密 Windows 安装包产物
+        if: always()
         run: |
           set +x
           set -euo pipefail
@@ -125,10 +126,18 @@ jobs:
           node scripts/box-crypt.mjs enc "$EXE" "$RUNNER_TEMP/win-setup.exe.enc"
           node scripts/box-crypt.mjs enc "$RUNNER_TEMP/win.sha256" "$RUNNER_TEMP/win.sha256.enc"
           rm -f "$RUNNER_TEMP/win.sha256"
+          SIG=$(ls desktop/src-tauri/target/release/bundle/nsis/*.exe.sig | head -1)
+          test -s "$SIG"
+          node scripts/box-crypt.mjs enc "$SIG" "$RUNNER_TEMP/win-setup.exe.sig.enc"
       - uses: actions/upload-artifact@v4
+        if: always()
         with: { name: win-exe-enc, path: "${{ runner.temp }}/win-setup.exe.enc", compression-level: 0, retention-days: 1 }
       - uses: actions/upload-artifact@v4
+        if: always()
         with: { name: win-sha-enc, path: "${{ runner.temp }}/win.sha256.enc", retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: win-sig-enc, path: "${{ runner.temp }}/win-setup.exe.sig.enc", retention-days: 1 }
       - name: 加密验收结果
         if: always()
         run: |
@@ -185,7 +194,7 @@ jobs:
                   break
               for a in arts:
                   same=str((a.get("workflow_run") or {}).get("id",""))==run_id
-                  keep=(not same) or a.get("name") in ("e2e-windows-enc", "win-exe-enc", "win-sha-enc")
+                  keep=(not same) or a.get("name") in ("e2e-windows-enc", "win-exe-enc", "win-sha-enc", "win-sig-enc")
                   if not keep:
                       req("DELETE",f"{api}/actions/artifacts/{a.get('id')}")
               page+=1
