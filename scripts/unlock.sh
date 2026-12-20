@@ -40,17 +40,14 @@ if [ -f .ci-seal-pass ]; then
   export SEAL_PASS
 fi
 if [ -f .tauri-updater.key ]; then
-  # 当前 Tauri CLI 只读取 TAURI_SIGNING_PRIVATE_KEY（密钥内容），不读取 *_PATH
-  while IFS= read -r KL || [ -n "$KL" ]; do
-    [ -n "$KL" ] && echo "::add-mask::$KL"
-  done < .tauri-updater.key
+  # Tauri CLI 读取 TAURI_SIGNING_PRIVATE_KEY：内容须为密钥文件整体的 base64
+  mv .tauri-updater.key "$TMP/.tauri-updater.key"
+  chmod 600 "$TMP/.tauri-updater.key"
+  KB64=$(base64 < "$TMP/.tauri-updater.key" | tr -d '\r\n')
+  echo "::add-mask::$KB64"
   if [ -n "${GITHUB_ENV:-}" ]; then
-    {
-      echo "TAURI_SIGNING_PRIVATE_KEY<<ZAIAN_UPDATER_KEY_EOF"
-      cat .tauri-updater.key
-      echo "ZAIAN_UPDATER_KEY_EOF"
-      echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD="
-    } >> "$GITHUB_ENV"
+    echo "TAURI_SIGNING_PRIVATE_KEY=$KB64" >> "$GITHUB_ENV"
+    echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" >> "$GITHUB_ENV"
   fi
-  rm -f .tauri-updater.key "$TMP/.tauri-updater.key"
+  unset KB64
 fi
