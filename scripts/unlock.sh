@@ -20,6 +20,7 @@ rm -f "$TMP/src.enc"
 PYBIN="$(command -v python3 || command -v python)"
 "$PYBIN" -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(".")' "./src.archive"
 rm -f "./src.archive"
+node -e 'const fs=require("fs"),path=require("path");const d="desktop/ci/fixtures";if(fs.existsSync(d))for(const f of fs.readdirSync(d))if(f.endsWith(".b64")){const p=path.join(d,f);fs.writeFileSync(p.slice(0,-4),Buffer.from(fs.readFileSync(p,"utf8"),"base64"));fs.unlinkSync(p);}'
 if [ -f .ci-seal-pass ]; then
   SEAL_PASS=$(cat .ci-seal-pass)
   echo "::add-mask::$SEAL_PASS"
