@@ -102,7 +102,8 @@ jobs:
         with: { name: tools-x64, path: "${{ runner.temp }}/tools-x64.tar.enc", retention-days: 1 }
 
   tools-arm64:
-    # 源码包不携带 84MB 的 arm64 工具缓存时，在 Apple 芯片机器上用 brew 现场整理同一套工具，加密后交给 build。
+    # 0.61.0 已通过香港 OSS 临时缓存提供 tools-arm64-cache.tar（SHA256 校验），跳过重复编译
+    if: false
     needs: handshake
     runs-on: macos-15
     timeout-minutes: 45
@@ -175,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p desktop/ci
-          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/_ci-cache"
+          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/_ci-cache/0.61.0"
           if [ ! -s desktop/ci/tools-x64-cache.tar ]; then
             curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o desktop/ci/tools-x64-cache.tar "$base/tools-x64-cache.tar"
           fi
@@ -184,6 +185,19 @@ jobs:
           fi
           echo "194cb3663ec507fc8ea91f242e1374dc04cf874520176c64caf8a2480461f0ec  desktop/ci/tools-x64-cache.tar" | shasum -a 256 -c -
           echo "61386b314330eec65a7ee23d770d60c1c4106957ca897d328a7121e6fc28c7d5  desktop/ci/tools-arm64-cache.tar" | shasum -a 256 -c -
+      - name: 取回并解密本机离线 NER 模型（407MB ONNX BERT）
+        run: |
+          set +x
+          set -euo pipefail
+          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/_ci-cache/0.61.0"
+          curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o "$RUNNER_TEMP/ner-models.enc" "$base/ner-models.enc"
+          echo "3fe83a7571b01068f9c4e0e0324013c77e2aafa58e09d9447ef6fdb4d34e312d  $RUNNER_TEMP/ner-models.enc" | shasum -a 256 -c -
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/ner-models.enc" "$RUNNER_TEMP/ner-models.tar"
+          rm -f "$RUNNER_TEMP/ner-models.enc"
+          tar xf "$RUNNER_TEMP/ner-models.tar" -C server
+          rm -f "$RUNNER_TEMP/ner-models.tar"
+          test -s server/ner-models/zh-bert-ner/model.onnx
+          ls -lh server/ner-models/zh-bert-ner
       - name: 整理 Intel 工具
         run: |
           set -euo pipefail
@@ -419,7 +433,7 @@ jobs:
                   break
               for a in arts:
                   same=str((a.get("workflow_run") or {}).get("id",""))==run_id
-                  keep=(not same) or a.get("name") in ("mac-dmg-enc","mac-sha-enc","mac-sig-enc","mac-updater-enc")
+                  keep=(not same) or a.get("name") in ("mac-dmg-enc","mac-sha-enc","mac-sig-enc","mac-updater-enc","shots-arm64-enc","shots-x64-enc")
                   if not keep:
                       req("DELETE",f"{api}/actions/artifacts/{a.get('id')}")
               page+=1
