@@ -1,4 +1,4 @@
-# 只做验收：在 Apple 芯片（macos-15，原生 arm64）上，对已打出并签名的 0.60.0 universal dmg 补跑装包实测。不重新打包，不改产品代码。
+# 只做验收：在 Apple 芯片（macos-15，原生 arm64）上，对已打出并签名的 0.61.0 universal dmg 补跑装包实测。不重新打包，不改产品代码。
 name: mac-arm64-verify
 
 on:
@@ -13,8 +13,8 @@ permissions:
   actions: write
 
 env:
-  DMG_RUN_ID: "50645262177"
-  DMG_SHA256: "3f3d1c07ab75e89e5c39b0a969e044e6e86928c3e79151860bdb476ab3660a9e"
+  DMG_RUN_ID: "50680466247"
+  DMG_SHA256: "903dd98e925bdf382274eb81465aadb09e13a816bf41e65eeec635be70f78512"
 
 jobs:
   handshake:
