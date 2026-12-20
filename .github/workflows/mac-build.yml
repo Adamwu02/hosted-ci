@@ -101,10 +101,50 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: tools-x64, path: "${{ runner.temp }}/tools-x64.tar.enc", retention-days: 1 }
 
+  tools-arm64:
+    # 源码包不携带 84MB 的 arm64 工具缓存时，在 Apple 芯片机器上用 brew 现场整理同一套工具，加密后交给 build。
+    needs: handshake
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - name: 解开源码
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+      - name: 整理 Apple 芯片版本机工具
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools"
+      - name: 打包并加密 Apple 芯片工具（公开 artifact 只放密文）
+        run: |
+          set +x
+          set -euo pipefail
+          tar cf "./tools-arm64.tar" -C "$RUNNER_TEMP/tools" .
+          tar tf "./tools-arm64.tar" | grep -q '^\./bin-arm64/tesseract$'
+          node scripts/box-crypt.mjs enc "./tools-arm64.tar" "$RUNNER_TEMP/tools-arm64.tar.enc"
+          rm -f "./tools-arm64.tar"
+      - uses: actions/upload-artifact@v4
+        with: { name: tools-arm64, path: "${{ runner.temp }}/tools-arm64.tar.enc", retention-days: 1 }
+
   build:
     # Apple 芯片 hosted runner 常 15 分钟分不到被取消；改在能分到的 Intel 机上打 universal。
     # arm64/x64 随包工具优先用源码内 desktop/ci/tools-*-cache.tar；仅缓存缺失时才现场编译。
-    needs: [handshake]
+    needs: [handshake, tools-arm64]
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
@@ -142,11 +182,18 @@ jobs:
             bash desktop/ci/build-tools.sh "$RUNNER_TEMP/tools"
             tar cf "$RUNNER_TEMP/tools-x64.tar" -C "$RUNNER_TEMP/tools" .
           fi
+      - uses: actions/download-artifact@v4
+        with: { name: tools-arm64, path: "${{ runner.temp }}/tools-arm64-art" }
       - name: 准备 Apple 芯片工具缓存
         run: |
           set -euo pipefail
-          test -s desktop/ci/tools-arm64-cache.tar
-          cp desktop/ci/tools-arm64-cache.tar "$RUNNER_TEMP/tools-arm64.tar"
+          if [ -s desktop/ci/tools-arm64-cache.tar ]; then
+            cp desktop/ci/tools-arm64-cache.tar "$RUNNER_TEMP/tools-arm64.tar"
+            echo "using desktop/ci/tools-arm64-cache.tar"
+          else
+            node scripts/box-crypt.mjs dec "$RUNNER_TEMP/tools-arm64-art/tools-arm64.tar.enc" "$RUNNER_TEMP/tools-arm64.tar"
+            echo "using tools-arm64 artifact"
+          fi
           tar tf "$RUNNER_TEMP/tools-arm64.tar" | grep -q '^\./bin-arm64/tesseract$'
       - name: 组装本机服务
         env: { TOOLS_DIR: "${{ runner.temp }}" }

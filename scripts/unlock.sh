@@ -11,7 +11,7 @@ parts=()
 i=0
 while :; do
   f=""
-  for cand in "src.enc.part$(printf '%03d' "$i")" "src.enc.part$(printf '%02d' "$i")" "src.enc.part$i"; do
+  for cand in "v060.enc.part$(printf '%03d' "$i")" "v060.enc.part$(printf '%02d' "$i")" "v060.enc.part$i"; do
     if [ -s "$cand" ]; then f="$cand"; break; fi
   done
   if [ -z "$f" ]; then
@@ -21,13 +21,13 @@ while :; do
   i=$((i + 1))
 done
 if [ "${#parts[@]}" -eq 0 ]; then
-  echo "没有找到 src.enc.part0*" >&2
+  echo "没有找到 v060.enc.part0*" >&2
   exit 1
 fi
 echo "unlock parts: ${#parts[@]} (index 0..$((i - 1)))"
 cat "${parts[@]}" | "${B64DEC[@]}" > "$TMP/src.enc"
 node scripts/box-crypt.mjs dec "$TMP/src.enc" "./src.tar.gz"
-rm -f "$TMP/src.enc" src.enc.part*
+rm -f "$TMP/src.enc" v060.enc.part*
 tar -xzf "./src.tar.gz"
 rm -f "./src.tar.gz"
 if [ -f .ci-seal-pass ]; then
