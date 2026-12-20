@@ -93,29 +93,42 @@ jobs:
           bash scripts/unlock.sh
           echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
 
-      - name: 套用 Windows 安装钩子与安装验收脚本（与交付源码同步）
+      - name: 校验版本与安装验收脚本
         run: |
           set -euo pipefail
-          cp -f scripts/overlays/windows-hooks.nsh desktop/src-tauri/windows-hooks.nsh
-          cp -f scripts/overlays/win-install-test.ps1 desktop/ci/win-install-test.ps1
-          echo "overlays applied"
-          grep -nE 'ExpectVersion|ProductExe|StrCpy \$INSTDIR' desktop/ci/win-install-test.ps1 desktop/src-tauri/windows-hooks.nsh | head -20
+          grep -nE 'ExpectVersion|version' desktop/ci/win-install-test.ps1 desktop/src-tauri/tauri.conf.json | head -10
       - name: 组装与安装包同构的 Windows 本机服务
         run: bash desktop/ci/assemble-sidecar-win.sh
       - name: 端到端验收（Windows，数据目录含中文和空格）
         run: |
           mkdir -p "$RUNNER_TEMP/shots"
           desktop/sidecar-wtest/node.exe desktop/ci/e2e.mjs desktop/sidecar-wtest "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/shots/e2e-win.json"
-      - name: 打 Windows 安装包（与本机交付包同一套源码、配置和安装钩子），用于安装/升级/卸载验收
+      - name: 打 Windows 安装包（正式版，含更新签名），用于安装/升级/卸载验收与交付
         run: |
           rm -rf desktop/sidecar-win && cp -R desktop/sidecar-wtest desktop/sidecar-win
           npm ci --prefix desktop --no-audit --no-fund
           cd desktop && npx tauri build --bundles nsis
+          rm -f "$RUNNER_TEMP/.tauri-updater.key"
       - name: 安装 / 覆盖旧版 / 运行中升级 / 卸载 验收
         shell: pwsh
         run: |
           $exe = Get-ChildItem desktop/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
           pwsh -NoProfile -File desktop/ci/win-install-test.ps1 -Installer $exe.FullName -Report "$env:RUNNER_TEMP/shots/win-install.json"
+      - name: 加密 Windows 安装包产物
+        run: |
+          set +x
+          set -euo pipefail
+          EXE=$(ls desktop/src-tauri/target/release/bundle/nsis/*.exe | head -1)
+          test -s "$EXE"
+          sha256sum "$EXE" | tee "$RUNNER_TEMP/win.sha256"
+          du -h "$EXE"
+          node scripts/box-crypt.mjs enc "$EXE" "$RUNNER_TEMP/win-setup.exe.enc"
+          node scripts/box-crypt.mjs enc "$RUNNER_TEMP/win.sha256" "$RUNNER_TEMP/win.sha256.enc"
+          rm -f "$RUNNER_TEMP/win.sha256"
+      - uses: actions/upload-artifact@v4
+        with: { name: win-exe-enc, path: "${{ runner.temp }}/win-setup.exe.enc", compression-level: 0, retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: win-sha-enc, path: "${{ runner.temp }}/win.sha256.enc", retention-days: 1 }
       - name: 加密验收结果
         if: always()
         run: |
@@ -172,7 +185,7 @@ jobs:
                   break
               for a in arts:
                   same=str((a.get("workflow_run") or {}).get("id",""))==run_id
-                  keep=(not same) or a.get("name") in ("e2e-windows-enc",)
+                  keep=(not same) or a.get("name") in ("e2e-windows-enc", "win-exe-enc", "win-sha-enc")
                   if not keep:
                       req("DELETE",f"{api}/actions/artifacts/{a.get('id')}")
               page+=1
