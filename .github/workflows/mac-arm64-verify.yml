@@ -1,0 +1,258 @@
+# 只做验收：在 Apple 芯片（macos-15，原生 arm64）上，对已打出并签名的 0.60.0 universal dmg 补跑装包实测。不重新打包，不改产品代码。
+name: mac-arm64-verify
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: mac-arm64-verify
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  DMG_RUN_ID: "50645262177"
+  DMG_SHA256: "3f3d1c07ab75e89e5c39b0a969e044e6e86928c3e79151860bdb476ab3660a9e"
+
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: 登记一次性公钥
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          node scripts/make-keypair.mjs "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem"
+          cp scripts/unwrap-key.mjs "$RUNNER_TEMP/unwrap-key.mjs"
+          git config user.name "build-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan "ex-${GITHUB_RUN_ID}"
+          git rm -rf --quiet . || true
+          mkdir -p exchange
+          cp "$RUNNER_TEMP/pub.pem" exchange/pub.pem
+          git add exchange/pub.pem
+          git commit -m "exchange"
+          git push -u origin "ex-${GITHUB_RUN_ID}"
+      - name: 等待开包
+        run: |
+          set +x
+          set -euo pipefail
+          ok=0
+          for i in $(seq 1 240); do
+            if git fetch origin "ex-${GITHUB_RUN_ID}" --depth=10 && git cat-file -e "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" 2>/dev/null; then
+              git show "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" > "$RUNNER_TEMP/box.b64"
+              ok=1
+              break
+            fi
+            sleep 15
+          done
+          test "$ok" = 1
+          test -s "$RUNNER_TEMP/box.b64"
+          node "$RUNNER_TEMP/unwrap-key.mjs" "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/box.b64" "$GITHUB_WORKSPACE/.open-key"
+          chmod 600 "$GITHUB_WORKSPACE/.open-key"
+          K=$(tr -d '\n' < "$GITHUB_WORKSPACE/.open-key")
+          echo "::add-mask::$K"
+          rm -f "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem" "$RUNNER_TEMP/box.b64" "$RUNNER_TEMP/unwrap-key.mjs"
+      - uses: actions/cache/save@v4
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          enableCrossOsArchive: true
+
+  test-arm64:
+    needs: handshake
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: 确认运行在原生 Apple 芯片上
+        run: |
+          set -euo pipefail
+          echo "uname -m = $(uname -m)"
+          uname -a
+          sw_vers || true
+          sysctl -n machdep.cpu.brand_string || true
+          test "$(uname -m)" = arm64
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - name: 解开源码（只取测试脚本与素材）
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          mv .open-key "$RUNNER_TEMP/.open-key"
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-dmg-enc
+          run-id: ${{ env.DMG_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/dmgart
+      - name: 解密 dmg 并校验 SHA-256
+        run: |
+          set +x
+          set -euo pipefail
+          ls -la "$RUNNER_TEMP/dmgart"
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/dmgart/mac.dmg.enc" "$RUNNER_TEMP/mac.dmg"
+          rm -f "$RUNNER_TEMP/dmgart/mac.dmg.enc"
+          ACTUAL=$(shasum -a 256 "$RUNNER_TEMP/mac.dmg" | awk '{print $1}')
+          echo "dmg sha256 = $ACTUAL"
+          echo "expect     = $DMG_SHA256"
+          test "$ACTUAL" = "$DMG_SHA256"
+          echo "dmg SHA-256 与正式安装包一致"
+          ls -l "$RUNNER_TEMP/mac.dmg"
+
+      - name: 停用 Homebrew，确认安装包不依赖机器环境
+        run: |
+          set -euo pipefail
+          if [ -d /opt/homebrew ]; then sudo mv /opt/homebrew /opt/homebrew.off; echo "disabled /opt/homebrew"; fi
+          if [ -d /usr/local/Cellar ]; then sudo mv /usr/local/Cellar /usr/local/Cellar.off; fi
+          if [ -d /usr/local/opt ]; then sudo mv /usr/local/opt /usr/local/opt.off; fi
+          command -v brew && echo "brew still on PATH" || echo "brew not on PATH"
+          true
+      - name: 从 dmg 安装到「应用程序」并检查签名与架构
+        run: |
+          set -euo pipefail
+          hdiutil attach -nobrowse -mountpoint /Volumes/appimg "$RUNNER_TEMP/mac.dmg"
+          APP_SRC=$(ls -d /Volumes/appimg/*.app | head -1)
+          test -n "$APP_SRC"
+          APP_NAME=$(basename "$APP_SRC")
+          rm -rf "/Applications/$APP_NAME"
+          cp -R "$APP_SRC" /Applications/
+          hdiutil detach /Volumes/appimg
+          echo "APP=/Applications/$APP_NAME" >> "$GITHUB_ENV"
+          echo "APP_NAME=$APP_NAME"
+          codesign --verify --deep --strict --verbose=2 "/Applications/$APP_NAME"
+          codesign -dv --verbose=4 "/Applications/$APP_NAME" 2>&1
+          echo "lipo -archs main: $(lipo -archs "/Applications/$APP_NAME/Contents/MacOS/"*)"
+          SC="/Applications/$APP_NAME/Contents/Resources/sidecar"
+          echo "lipo -archs sidecar node: $(lipo -archs "$SC/node" 2>&1 || file "$SC/node")"
+          ls "$SC/tools" || true
+          for b in "$SC"/tools/bin-arm64/*; do [ -f "$b" ] && echo "bin-arm64 $(basename "$b"): $(lipo -archs "$b" 2>/dev/null || file -b "$b")"; done
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :LSMinimumSystemVersion' "/Applications/$APP_NAME/Contents/Info.plist"
+          spctl -a -vv "/Applications/$APP_NAME" || echo "unsigned or not notarized (expected)"
+
+      - name: 准备自检素材
+        run: |
+          FX="$RUNNER_TEMP/fx"; mkdir -p "$FX"
+          cp desktop/ci/fixtures/*.png desktop/ci/fixtures/*.pdf "$FX/"
+          if say -v '?' | grep -q '^Tingting'; then say -v Tingting -o "$FX/speech.aiff" "这是一段测试录音，合同金额为一百万元。"; echo "合同|测试|一百万" > "$FX/speech.expect";
+          else say -o "$FX/speech.aiff" "This is a test recording about the share transfer agreement."; echo "test|agreement|transfer" > "$FX/speech.expect"; fi
+          afconvert -f m4af -d aac "$FX/speech.aiff" "$FX/speech.m4a"; ls -la "$FX"
+      - run: mkdir -p "$RUNNER_TEMP/out"
+
+      - name: 本机服务端到端自检（Apple 芯片，从 dmg 安装）
+        id: smoke
+        run: |
+          set +e
+          "$APP/Contents/Resources/sidecar/node" desktop/ci/smoke.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/自检 数据" "$RUNNER_TEMP/fx" --model 2>&1 | tee "$RUNNER_TEMP/out/smoke-arm64.log"
+          rc=${PIPESTATUS[0]}
+          echo "smoke exit=$rc"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+      - name: 端到端验收（Apple 芯片，从 dmg 安装）
+        id: e2e
+        run: |
+          set +e
+          "$APP/Contents/Resources/sidecar/node" desktop/ci/e2e.mjs "$APP/Contents/Resources/sidecar" "$RUNNER_TEMP/验收 数据" desktop/ci/e2e-fixtures --report "$RUNNER_TEMP/out/e2e-arm64-real.json" 2>&1 | tee "$RUNNER_TEMP/out/e2e-arm64.log"
+          rc=${PIPESTATUS[0]}
+          echo "e2e exit=$rc"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [ -f "$RUNNER_TEMP/out/e2e-arm64-real.json" ]; then
+            node -e 'const r=require(process.argv[1]); console.log("report platform/arch:", r.platform + "/" + r.arch)' "$RUNNER_TEMP/out/e2e-arm64-real.json"
+          fi
+      - name: 双击打开测试（Apple 芯片，从 dmg 安装）
+        id: gui
+        run: |
+          set +e
+          bash desktop/ci/gui-test.sh "$APP" "$RUNNER_TEMP/out" 2>&1 | tee "$RUNNER_TEMP/out/gui-arm64.log"
+          rc=${PIPESTATUS[0]}
+          echo "gui exit=$rc"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: 汇总并加密验收结果
+        if: always()
+        run: |
+          set +x
+          mkdir -p "$RUNNER_TEMP/out"
+          {
+            echo "uname -m = $(uname -m)"
+            echo "smoke rc=${{ steps.smoke.outputs.rc }}"
+            echo "e2e rc=${{ steps.e2e.outputs.rc }}"
+            echo "gui rc=${{ steps.gui.outputs.rc }}"
+            shasum -a 256 "$RUNNER_TEMP/mac.dmg" 2>/dev/null || true
+          } > "$RUNNER_TEMP/out/summary-arm64.txt"
+          cat "$RUNNER_TEMP/out/summary-arm64.txt"
+          tar czf "./arm64-verify.tar.gz" -C "$RUNNER_TEMP" out
+          node scripts/box-crypt.mjs enc "./arm64-verify.tar.gz" "$RUNNER_TEMP/arm64-verify.tar.gz.enc"
+          rm -f "./arm64-verify.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: arm64-verify-enc, path: "${{ runner.temp }}/arm64-verify.tar.gz.enc", retention-days: 1, if-no-files-found: warn }
+
+      - name: 任一项未通过则标记失败
+        if: always()
+        run: |
+          test "${{ steps.smoke.outputs.rc }}" = 0
+          test "${{ steps.e2e.outputs.rc }}" = 0
+          test "${{ steps.gui.outputs.rc }}" = 0
+
+  cleanup:
+    needs: [handshake, test-arm64]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: 删除本轮交换分支与握手缓存
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          python3 - <<'PY' || true
+          import json,os,urllib.request,urllib.error
+          token=os.environ["GITHUB_TOKEN"]
+          repo=os.environ["GITHUB_REPOSITORY"]
+          api=f"https://api.github.com/repos/{repo}"
+          hdr={"Authorization":f"Bearer {token}","Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","User-Agent":"hosted-ci-cleanup"}
+          def req(method,url):
+              r=urllib.request.Request(url,method=method,headers=hdr)
+              try:
+                  with urllib.request.urlopen(r,timeout=30) as resp:
+                      return resp.status, resp.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+          run_id=os.environ.get("GITHUB_RUN_ID","")
+          if run_id:
+              print("delete branch", req("DELETE", f"{api}/git/refs/heads/ex-{run_id}")[0])
+          st,body=req("GET",f"{api}/actions/caches?key=open-{run_id}")
+          if st==200 and body:
+              data=json.loads(body.decode())
+              for c in data.get("actions_caches") or data.get("caches") or []:
+                  i=c.get("id")
+                  if i:
+                      print("delete cache", req("DELETE",f"{api}/actions/caches/{i}")[0])
+          PY
