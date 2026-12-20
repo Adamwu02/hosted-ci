@@ -93,6 +93,24 @@ jobs:
           bash scripts/unlock.sh
           echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
 
+      - name: 取回本机 NER 模型与 Windows 工具缓存（香港 OSS 临时缓存，校验 SHA256）
+        run: |
+          set +x
+          set -euo pipefail
+          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/_ci-cache/0.61.0"
+          curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o "$RUNNER_TEMP/ner-models.enc" "$base/ner-models.enc"
+          echo "3fe83a7571b01068f9c4e0e0324013c77e2aafa58e09d9447ef6fdb4d34e312d  $RUNNER_TEMP/ner-models.enc" | sha256sum -c -
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/ner-models.enc" "$RUNNER_TEMP/ner-models.tar"
+          rm -f "$RUNNER_TEMP/ner-models.enc"
+          tar xf "$RUNNER_TEMP/ner-models.tar" -C server
+          rm -f "$RUNNER_TEMP/ner-models.tar"
+          test -s server/ner-models/zh-bert-ner/model.onnx
+          ls -lh server/ner-models/zh-bert-ner
+          mkdir -p desktop/ci
+          curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o desktop/ci/win-poppler-ffmpeg-cache.tar "$base/win-poppler-ffmpeg-cache.tar"
+          echo "f2123812800fbe63847400a73ed38694843c23919dbd9101aa08e102973ed794  desktop/ci/win-poppler-ffmpeg-cache.tar" | sha256sum -c -
+          curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o desktop/ci/win-tess-whisper-bin.tar.gz "$base/win-tess-whisper-bin.tar.gz"
+          echo "c661b8752068c2e1e5df17ad0b0acc23fe31b41594e9355fdea0bab65b726557  desktop/ci/win-tess-whisper-bin.tar.gz" | sha256sum -c -
       - name: 校验版本与安装验收脚本
         run: |
           set -euo pipefail
