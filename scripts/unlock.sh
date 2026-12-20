@@ -40,14 +40,12 @@ if [ -f .ci-seal-pass ]; then
   export SEAL_PASS
 fi
 if [ -f .tauri-updater.key ]; then
-  # tauri build 把 TAURI_SIGNING_PRIVATE_KEY 当作 base64 解码；密钥文件第二行本身就是该 base64
-  mv .tauri-updater.key "$TMP/.tauri-updater.key"
-  chmod 600 "$TMP/.tauri-updater.key"
-  KB=$(sed -n '2p' "$TMP/.tauri-updater.key" | tr -d '\r\n')
-  echo "::add-mask::$KB"
+  # tauri build 将 TAURI_SIGNING_PRIVATE_KEY 按 base64 解码为密钥文件全文；不设置密码变量
+  KB64=$(base64 < .tauri-updater.key | tr -d '\r\n')
+  echo "::add-mask::$KB64"
   if [ -n "${GITHUB_ENV:-}" ]; then
-    echo "TAURI_SIGNING_PRIVATE_KEY=$KB" >> "$GITHUB_ENV"
+    echo "TAURI_SIGNING_PRIVATE_KEY=$KB64" >> "$GITHUB_ENV"
   fi
-  unset KB
-  rm -f "$TMP/.tauri-updater.key"
+  unset KB64
+  rm -f .tauri-updater.key
 fi
