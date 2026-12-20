@@ -144,7 +144,7 @@ jobs:
   build:
     # Apple 芯片 hosted runner 常 15 分钟分不到被取消；改在能分到的 Intel 机上打 universal。
     # arm64/x64 随包工具优先用源码内 desktop/ci/tools-*-cache.tar；仅缓存缺失时才现场编译。
-    needs: [handshake, tools-arm64]
+    needs: [handshake]
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
@@ -196,6 +196,7 @@ jobs:
             tar cf "$RUNNER_TEMP/tools-x64.tar" -C "$RUNNER_TEMP/tools" .
           fi
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with: { name: tools-arm64, path: "${{ runner.temp }}/tools-arm64-art" }
       - name: 准备 Apple 芯片工具缓存
         run: |
