@@ -103,7 +103,6 @@ jobs:
           set -euo pipefail
           cd desktop
           npm ci --no-audit --no-fund
-          export TAURI_SIGNING_PRIVATE_KEY="$(openssl base64 -A < ../.tauri-updater.key)"
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
           npx tauri build --bundles app --target universal-apple-darwin
           B="src-tauri/target/universal-apple-darwin/release/bundle/macos"
