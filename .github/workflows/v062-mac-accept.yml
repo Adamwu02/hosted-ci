@@ -1,0 +1,149 @@
+name: v0.62.0 macOS Universal Real-Device Acceptance (Prebuilt DMG)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: One-time RSA key exchange
+        run: |
+          set +x
+          set -euo pipefail
+          openssl genrsa -out priv.pem 2048 2>/dev/null
+          openssl rsa -in priv.pem -pubout -out pub.pem 2>/dev/null
+          BR="ex-${GITHUB_RUN_ID}"
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git checkout --orphan "$BR"
+          git rm -rf . >/dev/null 2>&1 || true
+          mkdir -p exchange
+          cp pub.pem exchange/pub.pem
+          git add exchange/pub.pem
+          git commit -m "exchange pub" >/dev/null
+          git push origin "$BR"
+          for i in $(seq 1 90); do
+            if git fetch origin "$BR" >/dev/null 2>&1 && git show "origin/$BR:exchange/box.b64" > box.b64 2>/dev/null; then
+              break
+            fi
+            sleep 3
+          done
+          test -s box.b64
+          git checkout main -- scripts/unwrap-key.mjs
+          node scripts/unwrap-key.mjs priv.pem box.b64 .open-key
+          rm -f priv.pem pub.pem box.b64
+          git push origin --delete "$BR" >/dev/null 2>&1 || true
+      - uses: actions/cache/save@v4
+        with:
+          path: .open-key
+          key: open-v062-macc-${{ github.run_id }}
+          enableCrossOsArchive: true
+
+  accept-mac:
+    needs: handshake
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: arm64
+            runner: macos-15
+            pydir: python-arm64
+          - label: intel
+            runner: macos-15-intel
+            pydir: python-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-v062-macc-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-dist-enc
+          run-id: 50895775048
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: mac-in
+
+      - name: Decrypt DMG, mount & verify Applications shortcut, install to /Applications/在案.app
+        run: |
+          set +x
+          set -euo pipefail
+          uname -m
+          export OPEN_KEY=$(tr -d '\n\r' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          rm -f .tauri-updater.key
+          node scripts/box-crypt.mjs dec mac-in/mac-universal.dmg.enc "mac-in/在案_0.62.0_universal.dmg"
+          rm -f mac-in/mac-universal.dmg.enc mac-in/mac-app.tar.gz.enc
+          hdiutil attach -nobrowse -mountpoint /Volumes/zaian-dmg "mac-in/在案_0.62.0_universal.dmg"
+          ls -la /Volumes/zaian-dmg
+          test -d "/Volumes/zaian-dmg/在案.app"
+          test -L "/Volumes/zaian-dmg/Applications"
+          test "$(readlink /Volumes/zaian-dmg/Applications)" = "/Applications"
+          ! find /Volumes/zaian-dmg -maxdepth 2 -name '*非诉*' | grep -q .
+          rm -rf "/Applications/在案.app"
+          cp -R "/Volumes/zaian-dmg/在案.app" /Applications/
+          hdiutil detach /Volumes/zaian-dmg -force || true
+          codesign --verify --deep --strict "/Applications/在案.app"
+          BIN="/Applications/在案.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' '/Applications/在案.app/Contents/Info.plist')"
+          mkdir -p accept-reports
+          echo "DMG_MOUNT_INSTALL_OK arch=$(uname -m)" > "accept-reports/mac-${{ matrix.label }}-install.txt"
+          lipo -info "$BIN" >> "accept-reports/mac-${{ matrix.label }}-install.txt"
+
+      - name: Run 2-mode macOS Real-Device Acceptance (Bundled Python + Forced WASM)
+        run: |
+          set -euo pipefail
+          SC="/Applications/在案.app/Contents/Resources/sidecar"
+          test -x "$SC/node"
+          test -x "$SC/tools/${{ matrix.pydir }}/bin/python3"
+          "$SC/tools/${{ matrix.pydir }}/bin/python3" -c "import platform, fitz; print('MAC_BUNDLED_PY_OK', platform.machine(), fitz.__doc__[:25])"
+          CLEAN_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+
+          run_mode() {
+            local mode="$1" port="$2" expect_eng="$3" force_wasm="$4"
+            local data_dir="$RUNNER_TEMP/accept-$mode"
+            local out_json="$PWD/accept-reports/$mode.json"
+            rm -rf "$data_dir" && mkdir -p "$data_dir"
+            PATH="$CLEAN_PATH" ZAIAN_DATA_DIR="$data_dir" PORT="$port" ZAIAN_FORCE_WASM="$force_wasm"               "$SC/node" "$SC/launcher.mjs" > "accept-reports/$mode.server.log" 2>&1 &
+            local spid=$!
+            trap "kill $spid 2>/dev/null || true" RETURN
+            for i in $(seq 1 60); do
+              if curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            curl -fsS "http://127.0.0.1:$port/api/health"
+            echo ""
+            BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-e2e-v062/fixtures"               EXPECT_ENGINE="$expect_eng" OUT_JSON="$out_json"               "$SC/node" desktop/ci/accept-v062.mjs
+            kill $spid 2>/dev/null || true
+            wait $spid 2>/dev/null || true
+            trap - RETURN
+          }
+
+          run_mode "mac-${{ matrix.label }}-bundled-python" 18787 "python" ""
+          run_mode "mac-${{ matrix.label }}-force-wasm"     18788 "wasm"   "1"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-${{ matrix.label }}-accept-reports
+          path: accept-reports/
+          retention-days: 3
+          if-no-files-found: error
