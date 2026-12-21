@@ -157,9 +157,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: win-dist-enc
-          path: .win-in
+          path: win-in
 
-      - name: Decrypt installer & unlock accept-v062.mjs
+      - name: Decrypt installer & unlock source/fixtures
         shell: bash
         run: |
           set +x
@@ -169,17 +169,17 @@ jobs:
           rm -f .open-key
           bash scripts/unlock.sh
           rm -f .tauri-updater.key
-          node scripts/box-crypt.mjs dec .win-in/win-setup.exe.enc ".win-in/在案_0.62.0_x64-setup.exe"
-          rm -f .win-in/win-setup.exe.enc
-          (cd .win-in && sha256sum -c win.sha256)
+          node scripts/box-crypt.mjs dec win-in/win-setup.exe.enc "win-in/在案_0.62.0_x64-setup.exe"
+          rm -f win-in/win-setup.exe.enc
+          (cd win-in && sha256sum -c win.sha256)
 
       - name: Silently install 在案_0.62.0_x64-setup.exe & verify 0 forbidden word
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = Resolve-Path ".win-in\在案_0.62.0_x64-setup.exe"
+          $exe = Resolve-Path "win-in\在案_0.62.0_x64-setup.exe"
           Start-Process -FilePath $exe.Path -ArgumentList "/S" -Wait
-          $inst = Join-Path $env:LOCALAPPDATA "在案"
+          $inst = Join-Path $env:LOCALAPPDATA "ZaiAnDesktop"
           if (-not (Test-Path $inst)) { throw "Install dir not found: $inst" }
           Get-ChildItem $inst | Format-Table Name, Length
           $bad = Get-ChildItem -Path $inst -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "非诉" }
@@ -190,38 +190,49 @@ jobs:
           echo "WIN_SIDECAR=$sidecar" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "INSTALL_VERIFY_OK: $sidecar"
 
-      - name: Real-Device Test 1 — Clean Windows (NO system Python) default bundled Python + PyMuPDF
+      - name: Run 3-mode Windows Real-Device Acceptance (Clean Bundled Py / Clean Force-WASM / With System Py)
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p accept-reports
-          # Strip any system Python/Conda from PATH to simulate a clean lawyer PC with NO Python
-          CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -viE 'python|conda|anaconda|miniconda|pip|pypy' | paste -sd: -)
-          export PATH="$CLEAN_PATH"
-          if command -v python >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; then
-            echo "WARNING: system python still on PATH: $(command -v python || true) $(command -v python3 || true)"
-          else
-            echo "CLEAN_NO_SYS_PYTHON_CONFIRMED"
-          fi
           SC_POSIX=$(cygpath -u "$WIN_SIDECAR")
-          EXPECT_ENGINE=python ACCEPT_MODE=win-clean-default-bundled-python "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" ".accept-data-clean-py" "accept-reports/win-clean-bundled-python.json"
+          ORIG_PATH="$PATH"
+          CLEAN_PATH=$(echo "$ORIG_PATH" | tr ':' '\n' | grep -viE 'python|conda|anaconda|miniconda|pip|pypy|WindowsApps' | paste -sd: -)
 
-      - name: Real-Device Test 2 — Clean Windows (NO system Python) forced WASM fallback (ZAIAN_FORCE_WASM=1)
-        shell: bash
-        run: |
-          set -euo pipefail
-          CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -viE 'python|conda|anaconda|miniconda|pip|pypy' | paste -sd: -)
-          export PATH="$CLEAN_PATH"
-          SC_POSIX=$(cygpath -u "$WIN_SIDECAR")
-          ZAIAN_FORCE_WASM=1 EXPECT_ENGINE=wasm ACCEPT_MODE=win-clean-force-wasm "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" ".accept-data-clean-wasm" "accept-reports/win-clean-force-wasm.json"
+          run_mode() {
+            local mode="$1" port="$2" expect_eng="$3" force_wasm="$4" use_clean="$5"
+            local data_dir="$PWD/accept-data-$mode"
+            local out_json="$PWD/accept-reports/$mode.json"
+            rm -rf "$data_dir" && mkdir -p "$data_dir"
+            local run_path="$ORIG_PATH"
+            if [ "$use_clean" = "1" ]; then
+              run_path="$CLEAN_PATH"
+              echo "=== [$mode] Clean PATH check (no system python) ==="
+              PATH="$run_path" which python python3 2>/dev/null || echo "CLEAN_NO_SYS_PYTHON_CONFIRMED"
+            else
+              echo "=== [$mode] With system Python: $(which python python3 2>/dev/null | head -1 || echo none) ==="
+            fi
+            local win_data=$(cygpath -w "$data_dir")
+            PATH="$run_path" ZAIAN_DATA_DIR="$win_data" PORT="$port" ZAIAN_FORCE_WASM="$force_wasm"               "$SC_POSIX/node.exe" "$WIN_SIDECAR\launcher.mjs" > "accept-reports/$mode.server.log" 2>&1 &
+            local spid=$!
+            trap "kill $spid 2>/dev/null || true" RETURN
+            for i in $(seq 1 60); do
+              if curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            curl -fsS "http://127.0.0.1:$port/api/health"
+            echo ""
+            BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-e2e-v062/fixtures"               EXPECT_ENGINE="$expect_eng" OUT_JSON="$out_json"               "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs
+            kill $spid 2>/dev/null || true
+            wait $spid 2>/dev/null || true
+            trap - RETURN
+          }
 
-      - name: Real-Device Test 3 — Windows WITH system Python
-        shell: bash
-        run: |
-          set -euo pipefail
-          SC_POSIX=$(cygpath -u "$WIN_SIDECAR")
-          echo "SYS_PYTHON=$(command -v python || command -v python3 || echo none)"
-          EXPECT_ENGINE=python ACCEPT_MODE=win-with-sys-python "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" ".accept-data-sys-py" "accept-reports/win-with-sys-python.json"
+          run_mode "win-clean-bundled-python" 18787 "python" "" "1"
+          run_mode "win-clean-force-wasm"     18788 "wasm"   "1" "1"
+          run_mode "win-with-sys-python"      18789 "python" "" "0"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -229,3 +240,4 @@ jobs:
           name: win-accept-reports
           path: accept-reports/
           retention-days: 3
+          if-no-files-found: error
