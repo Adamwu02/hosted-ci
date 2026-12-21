@@ -125,19 +125,20 @@ jobs:
           SIG="${EXE}.sig"
           test -s "$EXE"
           test -s "$SIG"
-          mkdir -p ../.win-out
-          cp "$EXE" "../.win-out/在案_0.62.0_x64-setup.exe"
-          cp "$SIG" "../.win-out/在案_0.62.0_x64-setup.exe.sig"
-          (cd ../.win-out && sha256sum "在案_0.62.0_x64-setup.exe" "在案_0.62.0_x64-setup.exe.sig" | tee win.sha256)
-          node ../scripts/box-crypt.mjs enc "../.win-out/在案_0.62.0_x64-setup.exe" "../.win-out/win-setup.exe.enc"
-          rm -f "../.win-out/在案_0.62.0_x64-setup.exe"
+          mkdir -p ../win-out
+          cp "$EXE" "../win-out/在案_0.62.0_x64-setup.exe"
+          cp "$SIG" "../win-out/在案_0.62.0_x64-setup.exe.sig"
+          (cd ../win-out && sha256sum "在案_0.62.0_x64-setup.exe" "在案_0.62.0_x64-setup.exe.sig" | tee win.sha256)
+          node ../scripts/box-crypt.mjs enc "../win-out/在案_0.62.0_x64-setup.exe" "../win-out/win-setup.exe.enc"
+          rm -f "../win-out/在案_0.62.0_x64-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
           name: win-dist-enc
-          path: .win-out/
+          path: win-out/
           compression-level: 0
-          retention-days: 1
+          retention-days: 2
+          if-no-files-found: error
 
   accept-win:
     needs: [handshake, build-win]
@@ -193,7 +194,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p .accept-reports
+          mkdir -p accept-reports
           # Strip any system Python/Conda from PATH to simulate a clean lawyer PC with NO Python
           CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -viE 'python|conda|anaconda|miniconda|pip|pypy' | paste -sd: -)
           export PATH="$CLEAN_PATH"
@@ -203,7 +204,7 @@ jobs:
             echo "CLEAN_NO_SYS_PYTHON_CONFIRMED"
           fi
           SC_POSIX=$(cygpath -u "$WIN_SIDECAR")
-          EXPECT_ENGINE=python ACCEPT_MODE=win-clean-default-bundled-python "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" ".accept-data-clean-py" ".accept-reports/win-clean-bundled-python.json"
+          EXPECT_ENGINE=python ACCEPT_MODE=win-clean-default-bundled-python "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" ".accept-data-clean-py" "accept-reports/win-clean-bundled-python.json"
 
       - name: Real-Device Test 2 — Clean Windows (NO system Python) forced WASM fallback (ZAIAN_FORCE_WASM=1)
         shell: bash
@@ -212,7 +213,7 @@ jobs:
           CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -viE 'python|conda|anaconda|miniconda|pip|pypy' | paste -sd: -)
           export PATH="$CLEAN_PATH"
           SC_POSIX=$(cygpath -u "$WIN_SIDECAR")
-          ZAIAN_FORCE_WASM=1 EXPECT_ENGINE=wasm ACCEPT_MODE=win-clean-force-wasm "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" ".accept-data-clean-wasm" ".accept-reports/win-clean-force-wasm.json"
+          ZAIAN_FORCE_WASM=1 EXPECT_ENGINE=wasm ACCEPT_MODE=win-clean-force-wasm "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" ".accept-data-clean-wasm" "accept-reports/win-clean-force-wasm.json"
 
       - name: Real-Device Test 3 — Windows WITH system Python
         shell: bash
@@ -220,11 +221,11 @@ jobs:
           set -euo pipefail
           SC_POSIX=$(cygpath -u "$WIN_SIDECAR")
           echo "SYS_PYTHON=$(command -v python || command -v python3 || echo none)"
-          EXPECT_ENGINE=python ACCEPT_MODE=win-with-sys-python "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" ".accept-data-sys-py" ".accept-reports/win-with-sys-python.json"
+          EXPECT_ENGINE=python ACCEPT_MODE=win-with-sys-python "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" ".accept-data-sys-py" "accept-reports/win-with-sys-python.json"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: win-accept-reports
-          path: .accept-reports/
+          path: accept-reports/
           retention-days: 3
