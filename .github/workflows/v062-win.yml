@@ -103,7 +103,7 @@ jobs:
           tar --force-local -xf .tmp-poppler-ffmpeg.tar -C desktop/sidecar-win/tools
           tar --force-local -xzf .tmp-tess-whisper.tar.gz -C desktop/sidecar-win
           rm -f .tmp-poppler-ffmpeg.tar .tmp-tess-whisper.tar.gz
-          bash desktop/scripts/bundle-portable-python.sh desktop/sidecar-win/tools/python win-x64
+          bash desktop/scripts/bundle-portable-python.sh desktop/sidecar-win win-x64
           # Verify bundled portable Python + PyMuPDF works natively on Windows
           desktop/sidecar-win/tools/python/python.exe -c "import fitz, PIL, numpy; print('WIN_BUNDLED_PY_OK', fitz.__doc__[:30])"
           ls -la desktop/sidecar-win/
