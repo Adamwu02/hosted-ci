@@ -1,0 +1,417 @@
+name: v062-release
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: v062-release
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Register one-time public key
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          set -euo pipefail
+          node scripts/make-keypair.mjs "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem"
+          cp scripts/unwrap-key.mjs "$RUNNER_TEMP/unwrap-key.mjs"
+          git config user.name "build-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan "ex-${GITHUB_RUN_ID}"
+          git rm -rf --quiet . || true
+          mkdir -p exchange
+          cp "$RUNNER_TEMP/pub.pem" exchange/pub.pem
+          git add exchange/pub.pem
+          git commit -m "exchange"
+          git push -u origin "ex-${GITHUB_RUN_ID}"
+      - name: Wait for wrapped OPEN_KEY
+        run: |
+          set +x
+          set -euo pipefail
+          ok=0
+          for i in $(seq 1 120); do
+            if git fetch origin "ex-${GITHUB_RUN_ID}" --depth=10 && git cat-file -e "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" 2>/dev/null; then
+              git show "origin/ex-${GITHUB_RUN_ID}:exchange/box.b64" > "$RUNNER_TEMP/box.b64"
+              ok=1
+              break
+            fi
+            sleep 10
+          done
+          test "$ok" = 1
+          node "$RUNNER_TEMP/unwrap-key.mjs" "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/box.b64" "$GITHUB_WORKSPACE/.open-key"
+          chmod 600 "$GITHUB_WORKSPACE/.open-key"
+          K=$(tr -d '\n' < "$GITHUB_WORKSPACE/.open-key")
+          echo "::add-mask::$K"
+          rm -f "$RUNNER_TEMP/rk.pem" "$RUNNER_TEMP/pub.pem" "$RUNNER_TEMP/box.b64" "$RUNNER_TEMP/unwrap-key.mjs"
+      - uses: actions/cache/save@v4
+        with:
+          path: .open-key
+          key: open-v062-${{ github.run_id }}
+          enableCrossOsArchive: true
+
+  build-win:
+    needs: handshake
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-v062-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - name: Unlock source & fetch NER/tools from OSS staging
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0620"
+          curl -fsSL --retry 3 --max-time 900 -o "$RUNNER_TEMP/ner-models.enc" "$base/ner-models.enc"
+          echo "fd2ec384540a6506ac1841693a12cfd854731adcf7c85ec5ec31120aa02c71c6  $RUNNER_TEMP/ner-models.enc" | sha256sum -c -
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/ner-models.enc" "$RUNNER_TEMP/ner-models.tar"
+          rm -f "$RUNNER_TEMP/ner-models.enc"
+          tar xf "$RUNNER_TEMP/ner-models.tar" -C server
+          rm -f "$RUNNER_TEMP/ner-models.tar"
+          curl -fsSL --retry 3 --max-time 600 -o desktop/ci/win-poppler-ffmpeg-cache.tar "$base/win-poppler-ffmpeg-cache.tar"
+          echo "f2123812800fbe63847400a73ed38694843c23919dbd9101aa08e102973ed794  desktop/ci/win-poppler-ffmpeg-cache.tar" | sha256sum -c -
+          curl -fsSL --retry 3 --max-time 600 -o desktop/ci/win-tess-whisper-bin.tar.gz "$base/win-tess-whisper-bin.tar.gz"
+          echo "c661b8752068c2e1e5df17ad0b0acc23fe31b41594e9355fdea0bab65b726557  desktop/ci/win-tess-whisper-bin.tar.gz" | sha256sum -c -
+      - name: Assemble dual-insurance Windows sidecar (portable Python + PyMuPDF + NER + OCR + whisper)
+        run: |
+          set -euo pipefail
+          bash desktop/ci/assemble-sidecar-win.sh
+          rm -rf desktop/sidecar-win
+          mv desktop/sidecar-wtest desktop/sidecar-win
+          bash desktop/scripts/bundle-portable-python.sh desktop/sidecar-win win-x64
+          desktop/sidecar-win/tools/python/python.exe -c "import fitz, PIL, numpy; print('Win portable Python OK:', fitz.__doc__.splitlines()[0])"
+      - name: Build Windows NSIS installer & sign updater
+        run: |
+          set -euo pipefail
+          cd desktop
+          npm ci --no-audit --no-fund
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+          npx tauri build --config src-tauri/tauri.windows.conf.json --bundles nsis
+          ls -la src-tauri/target/release/bundle/nsis/
+      - name: Encrypt Windows installer & signature for artifact transfer
+        run: |
+          set +x
+          set -euo pipefail
+          EXE=$(ls desktop/src-tauri/target/release/bundle/nsis/*_0.62.0_x64-setup.exe | head -1)
+          SIG="${EXE}.sig"
+          echo "Built EXE: $EXE"
+          test -s "$EXE"
+          test -s "$SIG"
+          # Ensure no forbidden brand word in filename
+          echo "$EXE" | grep -vq $'\u975e\u8bc9'
+          sha256sum "$EXE" "$SIG" | tee "$RUNNER_TEMP/win.sha256"
+          node scripts/box-crypt.mjs enc "$EXE" "$RUNNER_TEMP/win-setup.exe.enc"
+          node scripts/box-crypt.mjs enc "$SIG" "$RUNNER_TEMP/win-setup.exe.sig.enc"
+      - uses: actions/upload-artifact@v4
+        with: { name: win-setup-enc, path: "${{ runner.temp }}/win-setup.exe.enc", compression-level: 0, retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: win-sig-enc, path: "${{ runner.temp }}/win-setup.exe.sig.enc", compression-level: 0, retention-days: 1 }
+
+  accept-win:
+    needs: [handshake, build-win]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-v062-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - name: Unlock fixtures & scripts
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with: { name: win-setup-enc, path: "${{ runner.temp }}" }
+      - name: Decrypt & silently install Windows NSIS installer
+        run: |
+          set +x
+          set -euo pipefail
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/win-setup.exe.enc" "$RUNNER_TEMP/zaian-setup.exe"
+          rm -f "$RUNNER_TEMP/win-setup.exe.enc"
+          powershell -NoProfile -Command "Start-Process -FilePath '$env:RUNNER_TEMP\zaian-setup.exe' -ArgumentList '/S' -Wait"
+          INST="$LOCALAPPDATA/ZaiAnDesktop"
+          ls -la "$INST" "$INST/sidecar" "$INST/sidecar/tools/python"
+          test -f "$INST/sidecar/launcher.mjs"
+          test -f "$INST/sidecar/tools/python/python.exe"
+      - name: Real-device accept 1 - Clean Windows (no system Python, default bundled portable Python)
+        run: |
+          set -euo pipefail
+          INST="$LOCALAPPDATA/ZaiAnDesktop"
+          DATA="$RUNNER_TEMP/data-win-clean-py"
+          mkdir -p "$DATA"
+          # Strip system python from PATH so only bundled portable Python exists
+          CLEAN_PATH="/usr/bin:/bin:$INST/sidecar"
+          PORT=18921 ZAIAN_DATA_DIR="$(cygpath -w "$DATA")" PATH="$CLEAN_PATH" "$INST/sidecar/node.exe" "$INST/sidecar/launcher.mjs" > "$RUNNER_TEMP/win-clean-py.log" 2>&1 &
+          PID=$!
+          trap "kill $PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:18921/api/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          BASE_URL="http://127.0.0.1:18921" FIXTURES_DIR="verify-e2e-v062/fixtures" EXPECT_ENGINE="python" OUT_JSON="$RUNNER_TEMP/win-clean-bundled-py.json" node desktop/ci/accept-v062.mjs
+          kill $PID 2>/dev/null || true
+      - name: Real-device accept 2 - Clean Windows forced WASM fallback (ZAIAN_FORCE_WASM=1)
+        run: |
+          set -euo pipefail
+          INST="$LOCALAPPDATA/ZaiAnDesktop"
+          DATA="$RUNNER_TEMP/data-win-wasm"
+          mkdir -p "$DATA"
+          CLEAN_PATH="/usr/bin:/bin:$INST/sidecar"
+          PORT=18922 ZAIAN_FORCE_WASM=1 ZAIAN_DATA_DIR="$(cygpath -w "$DATA")" PATH="$CLEAN_PATH" "$INST/sidecar/node.exe" "$INST/sidecar/launcher.mjs" > "$RUNNER_TEMP/win-wasm.log" 2>&1 &
+          PID=$!
+          trap "kill $PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:18922/api/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          BASE_URL="http://127.0.0.1:18922" FIXTURES_DIR="verify-e2e-v062/fixtures" EXPECT_ENGINE="wasm" OUT_JSON="$RUNNER_TEMP/win-clean-wasm.json" node desktop/ci/accept-v062.mjs
+          kill $PID 2>/dev/null || true
+      - name: Real-device accept 3 - Windows with system Python present
+        run: |
+          set -euo pipefail
+          INST="$LOCALAPPDATA/ZaiAnDesktop"
+          DATA="$RUNNER_TEMP/data-win-syspy"
+          mkdir -p "$DATA"
+          PORT=18923 ZAIAN_DATA_DIR="$(cygpath -w "$DATA")" "$INST/sidecar/node.exe" "$INST/sidecar/launcher.mjs" > "$RUNNER_TEMP/win-syspy.log" 2>&1 &
+          PID=$!
+          trap "kill $PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:18923/api/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          BASE_URL="http://127.0.0.1:18923" FIXTURES_DIR="verify-e2e-v062/fixtures" EXPECT_ENGINE="python" OUT_JSON="$RUNNER_TEMP/win-syspy.json" node desktop/ci/accept-v062.mjs
+          kill $PID 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: win-accept-reports
+          path: |
+            ${{ runner.temp }}/win-clean-bundled-py.json
+            ${{ runner.temp }}/win-clean-wasm.json
+            ${{ runner.temp }}/win-syspy.json
+            ${{ runner.temp }}/win-clean-py.log
+            ${{ runner.temp }}/win-wasm.log
+            ${{ runner.temp }}/win-syspy.log
+          retention-days: 3
+
+  build-mac:
+    needs: handshake
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-v062-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - name: Unlock source & fetch macOS tools/NER from OSS staging
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0620"
+          mkdir -p "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 3 --max-time 600 -o "$RUNNER_TEMP/tools/tools-x64.tar" "$base/tools-x64-cache.tar"
+          echo "194cb3663ec507fc8ea91f242e1374dc04cf874520176c64caf8a2480461f0ec  $RUNNER_TEMP/tools/tools-x64.tar" | shasum -a 256 -c -
+          curl -fsSL --retry 3 --max-time 600 -o "$RUNNER_TEMP/tools/tools-arm64.tar" "$base/tools-arm64-cache.tar"
+          echo "61386b314330eec65a7ee23d770d60c1c4106957ca897d328a7121e6fc28c7d5  $RUNNER_TEMP/tools/tools-arm64.tar" | shasum -a 256 -c -
+          curl -fsSL --retry 3 --max-time 900 -o "$RUNNER_TEMP/ner-models.enc" "$base/ner-models.enc"
+          echo "fd2ec384540a6506ac1841693a12cfd854731adcf7c85ec5ec31120aa02c71c6  $RUNNER_TEMP/ner-models.enc" | shasum -a 256 -c -
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/ner-models.enc" "$RUNNER_TEMP/ner-models.tar"
+          rm -f "$RUNNER_TEMP/ner-models.enc"
+          tar xf "$RUNNER_TEMP/ner-models.tar" -C server
+          rm -f "$RUNNER_TEMP/ner-models.tar"
+      - name: Assemble dual-insurance macOS Universal sidecar
+        env:
+          TOOLS_DIR: ${{ runner.temp }}/tools
+        run: |
+          set -euo pipefail
+          bash desktop/ci/assemble-sidecar.sh
+      - name: Build macOS Universal .app, sign, build updater .app.tar.gz + .sig and DMG with Applications symlink
+        run: |
+          set -euo pipefail
+          cd desktop
+          npm ci --no-audit --no-fund
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+          npx tauri build --config src-tauri/tauri.macos.conf.json --bundles app --target universal-apple-darwin
+          B=src-tauri/target/universal-apple-darwin/release/bundle/macos
+          APP=$(ls -d "$B"/*.app | head -1)
+          echo "Built APP: $APP"
+          lipo -info "$APP/Contents/MacOS/"*
+          # Ensure no forbidden brand word in app name or Info.plist
+          echo "$APP" | grep -vq $'\u975e\u8bc9'
+          grep -vq $'\u975e\u8bc9' "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          # Create updater tar.gz and sign with Tauri updater key
+          APP_BASE=$(basename "$APP")
+          tar -czf "$RUNNER_TEMP/mac-app.tar.gz" -C "$B" "$APP_BASE"
+          npx tauri signer sign -k "$TAURI_SIGNING_PRIVATE_KEY" "$RUNNER_TEMP/mac-app.tar.gz"
+          test -s "$RUNNER_TEMP/mac-app.tar.gz.sig"
+          # Create DMG with 在案.app + Applications symlink
+          ST="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$ST" && mkdir -p "$ST"
+          cp -R "$APP" "$ST/"
+          ln -s /Applications "$ST/Applications"
+          hdiutil create -volname "在案" -srcfolder "$ST" -ov -format UDZO "$RUNNER_TEMP/mac-universal.dmg"
+          hdiutil verify "$RUNNER_TEMP/mac-universal.dmg"
+          shasum -a 256 "$RUNNER_TEMP/mac-universal.dmg" "$RUNNER_TEMP/mac-app.tar.gz" "$RUNNER_TEMP/mac-app.tar.gz.sig"
+      - name: Encrypt macOS artifacts for transfer
+        run: |
+          set +x
+          set -euo pipefail
+          node scripts/box-crypt.mjs enc "$RUNNER_TEMP/mac-universal.dmg" "$RUNNER_TEMP/mac-universal.dmg.enc"
+          node scripts/box-crypt.mjs enc "$RUNNER_TEMP/mac-app.tar.gz" "$RUNNER_TEMP/mac-app.tar.gz.enc"
+          node scripts/box-crypt.mjs enc "$RUNNER_TEMP/mac-app.tar.gz.sig" "$RUNNER_TEMP/mac-app.tar.gz.sig.enc"
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-dmg-enc, path: "${{ runner.temp }}/mac-universal.dmg.enc", compression-level: 0, retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-updater-enc, path: "${{ runner.temp }}/mac-app.tar.gz.enc", compression-level: 0, retention-days: 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-sig-enc, path: "${{ runner.temp }}/mac-app.tar.gz.sig.enc", compression-level: 0, retention-days: 1 }
+
+  accept-mac-arm64:
+    needs: [handshake, build-mac]
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-v062-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - name: Unlock scripts & fixtures
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with: { name: mac-dmg-enc, path: "${{ runner.temp }}" }
+      - name: Mount DMG, verify Applications shortcut & Universal binary, install to /Applications
+        run: |
+          set +x
+          set -euo pipefail
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/mac-universal.dmg.enc" "$RUNNER_TEMP/mac.dmg"
+          rm -f "$RUNNER_TEMP/mac-universal.dmg.enc"
+          hdiutil attach -nobrowse -mountpoint /Volumes/zaian_v062 "$RUNNER_TEMP/mac.dmg"
+          ls -la /Volumes/zaian_v062
+          test -L /Volumes/zaian_v062/Applications
+          test -d "/Volumes/zaian_v062/在案.app"
+          rm -rf "/Applications/在案.app"
+          cp -R "/Volumes/zaian_v062/在案.app" "/Applications/在案.app"
+          hdiutil detach /Volumes/zaian_v062 || true
+          lipo -archs "/Applications/在案.app/Contents/MacOS/"* | tee "$RUNNER_TEMP/mac-lipo.txt"
+          grep -q "arm64" "$RUNNER_TEMP/mac-lipo.txt"
+          grep -q "x86_64" "$RUNNER_TEMP/mac-lipo.txt"
+          grep -vq $'\u975e\u8bc9' "/Applications/在案.app/Contents/Info.plist"
+      - name: Real-device accept macOS Apple Silicon arm64 (default bundled Python + forced WASM + Rosetta x86_64)
+        run: |
+          set -euo pipefail
+          SC="/Applications/在案.app/Contents/Resources/sidecar"
+          # 1. arm64 native with bundled portable Python
+          DATA1="$RUNNER_TEMP/data-mac-arm64-py"
+          mkdir -p "$DATA1"
+          PORT=18931 ZAIAN_DATA_DIR="$DATA1" "$SC/node" "$SC/launcher.mjs" > "$RUNNER_TEMP/mac-arm64-py.log" 2>&1 &
+          PID=$!
+          for i in $(seq 1 90); do curl -fsS http://127.0.0.1:18931/api/health >/dev/null 2>&1 && break; sleep 1; done
+          BASE_URL="http://127.0.0.1:18931" FIXTURES_DIR="verify-e2e-v062/fixtures" EXPECT_ENGINE="python" OUT_JSON="$RUNNER_TEMP/mac-arm64-py.json" node desktop/ci/accept-v062.mjs
+          kill $PID 2>/dev/null || true
+
+          # 2. arm64 native forced WASM
+          DATA2="$RUNNER_TEMP/data-mac-arm64-wasm"
+          mkdir -p "$DATA2"
+          PORT=18932 ZAIAN_FORCE_WASM=1 ZAIAN_DATA_DIR="$DATA2" "$SC/node" "$SC/launcher.mjs" > "$RUNNER_TEMP/mac-arm64-wasm.log" 2>&1 &
+          PID=$!
+          for i in $(seq 1 90); do curl -fsS http://127.0.0.1:18932/api/health >/dev/null 2>&1 && break; sleep 1; done
+          BASE_URL="http://127.0.0.1:18932" FIXTURES_DIR="verify-e2e-v062/fixtures" EXPECT_ENGINE="wasm" OUT_JSON="$RUNNER_TEMP/mac-arm64-wasm.json" node desktop/ci/accept-v062.mjs
+          kill $PID 2>/dev/null || true
+
+          # 3. Intel x86_64 via arch -x86_64
+          DATA3="$RUNNER_TEMP/data-mac-x64-py"
+          mkdir -p "$DATA3"
+          PORT=18933 ZAIAN_DATA_DIR="$DATA3" arch -x86_64 "$SC/node" "$SC/launcher.mjs" > "$RUNNER_TEMP/mac-x64-py.log" 2>&1 &
+          PID=$!
+          for i in $(seq 1 90); do curl -fsS http://127.0.0.1:18933/api/health >/dev/null 2>&1 && break; sleep 1; done
+          BASE_URL="http://127.0.0.1:18933" FIXTURES_DIR="verify-e2e-v062/fixtures" EXPECT_ENGINE="python" OUT_JSON="$RUNNER_TEMP/mac-x64-py.json" node desktop/ci/accept-v062.mjs
+          kill $PID 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-arm64-accept-reports
+          path: |
+            ${{ runner.temp }}/mac-lipo.txt
+            ${{ runner.temp }}/mac-arm64-py.json
+            ${{ runner.temp }}/mac-arm64-wasm.json
+            ${{ runner.temp }}/mac-x64-py.json
+            ${{ runner.temp }}/mac-arm64-py.log
+            ${{ runner.temp }}/mac-arm64-wasm.log
+            ${{ runner.temp }}/mac-x64-py.log
+          retention-days: 3
+
+  cleanup:
+    needs: [handshake, build-win, accept-win, build-mac, accept-mac-arm64]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete exchange branch
+        run: git push origin --delete "ex-${GITHUB_RUN_ID}" || true
