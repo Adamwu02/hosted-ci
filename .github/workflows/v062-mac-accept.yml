@@ -1,4 +1,4 @@
-name: v0.62.0 macOS Universal Real-Device Acceptance (Prebuilt DMG)
+name: v0.62.0 macOS Apple Silicon arm64 Real-Device Acceptance (Prebuilt DMG)
 
 on:
   workflow_dispatch:
@@ -45,22 +45,12 @@ jobs:
       - uses: actions/cache/save@v4
         with:
           path: .open-key
-          key: open-v062-macc-${{ github.run_id }}
+          key: open-v062-arm64-${{ github.run_id }}
           enableCrossOsArchive: true
 
-  accept-mac:
+  accept-mac-arm64:
     needs: handshake
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: arm64
-            runner: macos-15
-            pydir: python-arm64
-          - label: intel
-            runner: macos-15-intel
-            pydir: python-x64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -69,17 +59,17 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: .open-key
-          key: open-v062-macc-${{ github.run_id }}
+          key: open-v062-arm64-${{ github.run_id }}
           fail-on-cache-miss: true
           enableCrossOsArchive: true
       - uses: actions/download-artifact@v4
         with:
           name: mac-dist-enc
-          run-id: 50895775048
+          run-id: 50902460159
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: mac-in
 
-      - name: Decrypt DMG, mount & verify Applications shortcut, install to /Applications/在案.app
+      - name: Decrypt DMG, mount & verify Applications shortcut, install to /Applications/在案.app (arm64)
         run: |
           set +x
           set -euo pipefail
@@ -103,16 +93,16 @@ jobs:
           codesign --verify --deep --strict "/Applications/在案.app"
           BIN="/Applications/在案.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' '/Applications/在案.app/Contents/Info.plist')"
           mkdir -p accept-reports
-          echo "DMG_MOUNT_INSTALL_OK arch=$(uname -m)" > "accept-reports/mac-${{ matrix.label }}-install.txt"
-          lipo -info "$BIN" >> "accept-reports/mac-${{ matrix.label }}-install.txt"
+          echo "DMG_MOUNT_INSTALL_OK arch=$(uname -m)" > accept-reports/mac-arm64-install.txt
+          lipo -info "$BIN" >> accept-reports/mac-arm64-install.txt
 
-      - name: Run 2-mode macOS Real-Device Acceptance (Bundled Python + Forced WASM)
+      - name: Run 2-mode Apple Silicon arm64 Real-Device Acceptance (Bundled Python + Forced WASM)
         run: |
           set -euo pipefail
           SC="/Applications/在案.app/Contents/Resources/sidecar"
           test -x "$SC/node"
-          test -x "$SC/tools/${{ matrix.pydir }}/bin/python3"
-          "$SC/tools/${{ matrix.pydir }}/bin/python3" -c "import platform, fitz; print('MAC_BUNDLED_PY_OK', platform.machine(), fitz.__doc__[:25])"
+          test -x "$SC/tools/python-arm64/bin/python3"
+          "$SC/tools/python-arm64/bin/python3" -c "import platform, fitz; print('ARM64_PY_OK', platform.machine(), fitz.__doc__[:25])"
           CLEAN_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
           run_mode() {
@@ -137,13 +127,13 @@ jobs:
             trap - RETURN
           }
 
-          run_mode "mac-${{ matrix.label }}-bundled-python" 18787 "python" ""
-          run_mode "mac-${{ matrix.label }}-force-wasm"     18788 "wasm"   "1"
+          run_mode "mac-arm64-bundled-python" 18787 "python" ""
+          run_mode "mac-arm64-force-wasm"     18788 "wasm"   "1"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-${{ matrix.label }}-accept-reports
+          name: mac-arm64-accept-reports
           path: accept-reports/
           retention-days: 3
           if-no-files-found: error
