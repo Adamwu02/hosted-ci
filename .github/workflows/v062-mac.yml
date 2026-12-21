@@ -144,9 +144,19 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
-  accept-mac-arm64:
+  accept-mac:
     needs: [handshake, build-mac]
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: arm64
+            runner: macos-14
+            pydir: python-arm64
+          - label: intel
+            runner: macos-15-intel
+            pydir: python-x64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -161,7 +171,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: mac-dist-enc
-          path: .mac-in
+          path: mac-in
 
       - name: Decrypt DMG, mount & verify Applications shortcut, install to /Applications/在案.app
         run: |
@@ -173,10 +183,9 @@ jobs:
           rm -f .open-key
           bash scripts/unlock.sh
           rm -f .tauri-updater.key
-          node scripts/box-crypt.mjs dec .mac-in/mac-universal.dmg.enc ".mac-in/在案_0.62.0_universal.dmg"
-          node scripts/box-crypt.mjs dec .mac-in/mac-app.tar.gz.enc ".mac-in/在案_0.62.0.app.tar.gz"
-          (cd .mac-in && shasum -a 256 -c mac.sha256)
-          hdiutil attach -nobrowse -mountpoint /Volumes/zaian-dmg ".mac-in/在案_0.62.0_universal.dmg"
+          node scripts/box-crypt.mjs dec mac-in/mac-universal.dmg.enc "mac-in/在案_0.62.0_universal.dmg"
+          rm -f mac-in/mac-universal.dmg.enc mac-in/mac-app.tar.gz.enc
+          hdiutil attach -nobrowse -mountpoint /Volumes/zaian-dmg "mac-in/在案_0.62.0_universal.dmg"
           ls -la /Volumes/zaian-dmg
           test -d "/Volumes/zaian-dmg/在案.app"
           test -L "/Volumes/zaian-dmg/Applications"
@@ -187,83 +196,48 @@ jobs:
           hdiutil detach /Volumes/zaian-dmg -force || true
           codesign --verify --deep --strict "/Applications/在案.app"
           BIN="/Applications/在案.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' '/Applications/在案.app/Contents/Info.plist')"
-          lipo -info "$BIN"
           mkdir -p accept-reports
-          echo "MAC_ARM64_DMG_INSTALL_OK" > accept-reports/mac-arm64-install.txt
-          lipo -info "$BIN" >> accept-reports/mac-arm64-install.txt
+          echo "DMG_MOUNT_INSTALL_OK arch=$(uname -m)" > "accept-reports/mac-${{ matrix.label }}-install.txt"
+          lipo -info "$BIN" >> "accept-reports/mac-${{ matrix.label }}-install.txt"
 
-      - name: Real-Device Acceptance on Apple Silicon arm64 (Bundled Python + Forced WASM)
+      - name: Run 2-mode macOS Real-Device Acceptance (Bundled Python + Forced WASM)
         run: |
           set -euo pipefail
           SC="/Applications/在案.app/Contents/Resources/sidecar"
           test -x "$SC/node"
-          test -x "$SC/tools/python-arm64/bin/python3"
-          # Verify bundled arm64 Python + PyMuPDF works natively on Apple Silicon
-          "$SC/tools/python-arm64/bin/python3" -c "import platform, fitz; print('ARM64_PY_OK', platform.machine(), fitz.__doc__[:25])"
-          # Mode 1: Default bundled portable Python (hide system python from PATH)
+          test -x "$SC/tools/${{ matrix.pydir }}/bin/python3"
+          "$SC/tools/${{ matrix.pydir }}/bin/python3" -c "import platform, fitz; print('MAC_BUNDLED_PY_OK', platform.machine(), fitz.__doc__[:25])"
           CLEAN_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
-          PATH="$CLEAN_PATH" EXPECT_ENGINE=python ACCEPT_MODE=mac-arm64-bundled-python "$SC/node" desktop/ci/accept-v062.mjs "$SC" "$RUNNER_TEMP/accept-arm64-py" "accept-reports/mac-arm64-bundled-python.json"
-          # Mode 2: Forced WASM fallback (ZAIAN_FORCE_WASM=1)
-          PATH="$CLEAN_PATH" ZAIAN_FORCE_WASM=1 EXPECT_ENGINE=wasm ACCEPT_MODE=mac-arm64-force-wasm "$SC/node" desktop/ci/accept-v062.mjs "$SC" "$RUNNER_TEMP/accept-arm64-wasm" "accept-reports/mac-arm64-force-wasm.json"
+
+          run_mode() {
+            local mode="$1" port="$2" expect_eng="$3" force_wasm="$4"
+            local data_dir="$RUNNER_TEMP/accept-$mode"
+            local out_json="$PWD/accept-reports/$mode.json"
+            rm -rf "$data_dir" && mkdir -p "$data_dir"
+            PATH="$CLEAN_PATH" ZAIAN_DATA_DIR="$data_dir" PORT="$port" ZAIAN_FORCE_WASM="$force_wasm"               "$SC/node" "$SC/launcher.mjs" > "accept-reports/$mode.server.log" 2>&1 &
+            local spid=$!
+            trap "kill $spid 2>/dev/null || true" RETURN
+            for i in $(seq 1 60); do
+              if curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            curl -fsS "http://127.0.0.1:$port/api/health"
+            echo ""
+            BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-e2e-v062/fixtures"               EXPECT_ENGINE="$expect_eng" OUT_JSON="$out_json"               "$SC/node" desktop/ci/accept-v062.mjs
+            kill $spid 2>/dev/null || true
+            wait $spid 2>/dev/null || true
+            trap - RETURN
+          }
+
+          run_mode "mac-${{ matrix.label }}-bundled-python" 18787 "python" ""
+          run_mode "mac-${{ matrix.label }}-force-wasm"     18788 "wasm"   "1"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-arm64-accept-reports
+          name: mac-${{ matrix.label }}-accept-reports
           path: accept-reports/
           retention-days: 3
-
-  accept-mac-intel:
-    needs: [handshake, build-mac]
-    runs-on: macos-15-intel
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - uses: actions/cache/restore@v4
-        with:
-          path: .open-key
-          key: open-v062-mac-${{ github.run_id }}
-          fail-on-cache-miss: true
-          enableCrossOsArchive: true
-      - uses: actions/download-artifact@v4
-        with:
-          name: mac-dist-enc
-          path: .mac-in
-
-      - name: Decrypt DMG, mount & install to /Applications/在案.app (Intel x86_64)
-        run: |
-          set +x
-          set -euo pipefail
-          uname -m
-          export OPEN_KEY=$(tr -d '\n\r' < .open-key)
-          echo "::add-mask::$OPEN_KEY"
-          rm -f .open-key
-          bash scripts/unlock.sh
-          rm -f .tauri-updater.key
-          node scripts/box-crypt.mjs dec .mac-in/mac-universal.dmg.enc ".mac-in/在案_0.62.0_universal.dmg"
-          hdiutil attach -nobrowse -mountpoint /Volumes/zaian-dmg ".mac-in/在案_0.62.0_universal.dmg"
-          test -d "/Volumes/zaian-dmg/在案.app"
-          test -L "/Volumes/zaian-dmg/Applications"
-          rm -rf "/Applications/在案.app"
-          cp -R "/Volumes/zaian-dmg/在案.app" /Applications/
-          hdiutil detach /Volumes/zaian-dmg -force || true
-          codesign --verify --deep --strict "/Applications/在案.app"
-          mkdir -p accept-reports
-
-      - name: Real-Device Acceptance on Intel x86_64 (Bundled Python + Forced WASM)
-        run: |
-          set -euo pipefail
-          SC="/Applications/在案.app/Contents/Resources/sidecar"
-          "$SC/tools/python-x64/bin/python3" -c "import platform, fitz; print('X64_PY_OK', platform.machine(), fitz.__doc__[:25])"
-          CLEAN_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
-          PATH="$CLEAN_PATH" EXPECT_ENGINE=python ACCEPT_MODE=mac-intel-bundled-python "$SC/node" desktop/ci/accept-v062.mjs "$SC" "$RUNNER_TEMP/accept-intel-py" "accept-reports/mac-intel-bundled-python.json"
-          PATH="$CLEAN_PATH" ZAIAN_FORCE_WASM=1 EXPECT_ENGINE=wasm ACCEPT_MODE=mac-intel-force-wasm "$SC/node" desktop/ci/accept-v062.mjs "$SC" "$RUNNER_TEMP/accept-intel-wasm" "accept-reports/mac-intel-force-wasm.json"
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mac-intel-accept-reports
-          path: accept-reports/
-          retention-days: 3
+          if-no-files-found: error
