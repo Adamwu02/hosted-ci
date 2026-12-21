@@ -116,7 +116,7 @@ jobs:
           set -euo pipefail
           cd desktop
           npm ci --no-audit --no-fund
-          export TAURI_SIGNING_PRIVATE_KEY="$(cat ../.tauri-updater.key)"
+          export TAURI_SIGNING_PRIVATE_KEY="$(openssl base64 -A < ../.tauri-updater.key)"
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
           npx tauri build --bundles nsis
           rm -f ../.tauri-updater.key
