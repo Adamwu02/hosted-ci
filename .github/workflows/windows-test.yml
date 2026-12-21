@@ -97,9 +97,9 @@ jobs:
         run: |
           set +x
           set -euo pipefail
-          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/_ci-cache/0.61.0"
+          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/_ci-cache/0.61.0-domain"
           curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o "$RUNNER_TEMP/ner-models.enc" "$base/ner-models.enc"
-          echo "3fe83a7571b01068f9c4e0e0324013c77e2aafa58e09d9447ef6fdb4d34e312d  $RUNNER_TEMP/ner-models.enc" | sha256sum -c -
+          echo "530dd0f0baee6442d377cc7cf65e65b7f570c5e8bd2e93f5fca4049d825757c9  $RUNNER_TEMP/ner-models.enc" | sha256sum -c -
           node scripts/box-crypt.mjs dec "$RUNNER_TEMP/ner-models.enc" "./ner-models.tar"
           rm -f "$RUNNER_TEMP/ner-models.enc"
           tar xf "./ner-models.tar" -C server
