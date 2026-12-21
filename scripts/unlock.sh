@@ -30,10 +30,11 @@ if [ -f .ci-seal-pass ]; then
   export SEAL_PASS
 fi
 if [ -f .tauri-updater.key ]; then
-  KB64=$(cat .tauri-updater.key | tr -d '\r\n')
+  KB64=$(openssl base64 -A < .tauri-updater.key)
   echo "::add-mask::$KB64"
   if [ -n "${GITHUB_ENV:-}" ]; then
     echo "TAURI_SIGNING_PRIVATE_KEY=$KB64" >> "$GITHUB_ENV"
+    echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" >> "$GITHUB_ENV"
   fi
   unset KB64
   rm -f .tauri-updater.key
