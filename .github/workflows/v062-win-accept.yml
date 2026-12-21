@@ -1,0 +1,141 @@
+name: v0.62.0 Windows Real-Device Acceptance (Prebuilt Installer)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: One-time RSA key exchange
+        run: |
+          set +x
+          set -euo pipefail
+          openssl genrsa -out priv.pem 2048 2>/dev/null
+          openssl rsa -in priv.pem -pubout -out pub.pem 2>/dev/null
+          BR="ex-${GITHUB_RUN_ID}"
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git checkout --orphan "$BR"
+          git rm -rf . >/dev/null 2>&1 || true
+          mkdir -p exchange
+          cp pub.pem exchange/pub.pem
+          git add exchange/pub.pem
+          git commit -m "exchange pub" >/dev/null
+          git push origin "$BR"
+          for i in $(seq 1 90); do
+            if git fetch origin "$BR" >/dev/null 2>&1 && git show "origin/$BR:exchange/box.b64" > box.b64 2>/dev/null; then
+              break
+            fi
+            sleep 3
+          done
+          test -s box.b64
+          git checkout main -- scripts/unwrap-key.mjs
+          node scripts/unwrap-key.mjs priv.pem box.b64 .open-key
+          rm -f priv.pem pub.pem box.b64
+          git push origin --delete "$BR" >/dev/null 2>&1 || true
+      - uses: actions/cache/save@v4
+        with:
+          path: .open-key
+          key: open-v062-wacc-${{ github.run_id }}
+          enableCrossOsArchive: true
+
+  accept-win:
+    needs: handshake
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-v062-wacc-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-dist-enc
+          run-id: 50895775521
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: win-in
+
+      - name: Decrypt installer & unlock accept-v062.mjs
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n\r' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          rm -f .tauri-updater.key
+          node scripts/box-crypt.mjs dec win-in/win-setup.exe.enc "win-in/在案_0.62.0_x64-setup.exe"
+          rm -f win-in/win-setup.exe.enc
+          (cd win-in && sha256sum -c win.sha256)
+
+      - name: Silently install 在案_0.62.0_x64-setup.exe & verify 0 forbidden word
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = Resolve-Path "win-in\在案_0.62.0_x64-setup.exe"
+          Start-Process -FilePath $exe.Path -ArgumentList "/S" -Wait
+          $inst = Join-Path $env:LOCALAPPDATA "ZaiAnDesktop"
+          if (-not (Test-Path $inst)) { throw "Install dir not found: $inst" }
+          Get-ChildItem $inst | Format-Table Name, Length
+          $bad = Get-ChildItem -Path $inst -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "非诉" }
+          if ($bad) { throw "Forbidden word found in installed filenames: $bad" }
+          $sidecar = Join-Path $inst "sidecar"
+          if (-not (Test-Path (Join-Path $sidecar "node.exe"))) { throw "Missing sidecar\node.exe" }
+          if (-not (Test-Path (Join-Path $sidecar "tools\python\python.exe"))) { throw "Missing bundled portable python.exe" }
+          echo "WIN_SIDECAR=$sidecar" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "INSTALL_VERIFY_OK: $sidecar"
+
+      - name: Real-Device Test 1 — Clean Windows (NO system Python) default bundled Python + PyMuPDF
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p accept-reports
+          CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -viE 'python|conda|anaconda|miniconda|pip|pypy' | paste -sd: -)
+          export PATH="$CLEAN_PATH"
+          if command -v python >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; then
+            echo "WARNING: system python still on PATH: $(command -v python || true) $(command -v python3 || true)"
+          else
+            echo "CLEAN_NO_SYS_PYTHON_CONFIRMED"
+          fi
+          SC_POSIX=$(cygpath -u "$WIN_SIDECAR")
+          EXPECT_ENGINE=python ACCEPT_MODE=win-clean-default-bundled-python "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" "accept-data-clean-py" "accept-reports/win-clean-bundled-python.json"
+
+      - name: Real-Device Test 2 — Clean Windows (NO system Python) forced WASM fallback (ZAIAN_FORCE_WASM=1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLEAN_PATH=$(echo "$PATH" | tr ':' '\n' | grep -viE 'python|conda|anaconda|miniconda|pip|pypy' | paste -sd: -)
+          export PATH="$CLEAN_PATH"
+          SC_POSIX=$(cygpath -u "$WIN_SIDECAR")
+          ZAIAN_FORCE_WASM=1 EXPECT_ENGINE=wasm ACCEPT_MODE=win-clean-force-wasm "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" "accept-data-clean-wasm" "accept-reports/win-clean-force-wasm.json"
+
+      - name: Real-Device Test 3 — Windows WITH system Python
+        shell: bash
+        run: |
+          set -euo pipefail
+          SC_POSIX=$(cygpath -u "$WIN_SIDECAR")
+          echo "SYS_PYTHON=$(command -v python || command -v python3 || echo none)"
+          EXPECT_ENGINE=python ACCEPT_MODE=win-with-sys-python "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs "$WIN_SIDECAR" "accept-data-sys-py" "accept-reports/win-with-sys-python.json"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: win-accept-reports
+          path: accept-reports/
+          retention-days: 3
+          if-no-files-found: error
