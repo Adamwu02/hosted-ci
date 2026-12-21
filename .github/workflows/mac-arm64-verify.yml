@@ -13,8 +13,8 @@ permissions:
   actions: write
 
 env:
-  DMG_RUN_ID: "50680466247"
-  DMG_SHA256: "903dd98e925bdf382274eb81465aadb09e13a816bf41e65eeec635be70f78512"
+  DMG_RUN_ID: "50695054614"
+  DMG_SHA256: "3c0ca93942549c9f46735fad3e8c84641107b70effb30313f95e9c5c06d55243"
 
 jobs:
   handshake:
