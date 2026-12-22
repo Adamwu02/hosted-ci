@@ -50,7 +50,7 @@ jobs:
 
   build-mac:
     needs: handshake
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
@@ -94,7 +94,12 @@ jobs:
           set -euo pipefail
           bash desktop/ci/assemble-sidecar.sh
           # Verify bundled portable Python + PyMuPDF for both chips (native arm64 run; x64 run via Rosetta when on Apple silicon)
-          desktop/sidecar-mac/tools/python-arm64/bin/python3 -c "import fitz, PIL, numpy; print('MAC_ARM64_PY_OK', fitz.__doc__[:30])"
+          if [ "$(uname -m)" = "arm64" ]; then
+            desktop/sidecar-mac/tools/python-arm64/bin/python3 -c "import fitz, PIL, numpy; print('MAC_ARM64_PY_OK', fitz.__doc__[:30])"
+          else
+            file desktop/sidecar-mac/tools/python-arm64/bin/python3 | grep -q arm64
+            echo "MAC_ARM64_PY_PRESENT (checked statically on x86_64)"
+          fi
           test -x desktop/sidecar-mac/tools/python-x64/bin/python3
           if [ "$(uname -m)" = "x86_64" ]; then
             desktop/sidecar-mac/tools/python-x64/bin/python3 -c "import fitz, PIL, numpy; print('MAC_X64_PY_OK', fitz.__doc__[:30])"
@@ -160,7 +165,7 @@ jobs:
       matrix:
         include:
           - label: arm64
-            runner: macos-14
+            runner: macos-15
             pydir: python-arm64
           - label: intel
             runner: macos-15-intel
