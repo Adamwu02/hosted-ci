@@ -78,15 +78,15 @@ jobs:
           echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
           base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0630"
           curl -fsSL --retry 3 --max-time 900 -o .tmp-ner-models.enc "$base/ner-models.enc"
-          echo "2159af6bf7fb84fc8c154675265eabb811e965dd20a9a66ce749a7383b0804dc  .tmp-ner-models.enc" | sha256sum -c -
+          echo "3f0924dee912ddadbaeb20a649bc9e9af68135de4ff40bd1491dd023787b94ae  .tmp-ner-models.enc" | sha256sum -c -
           node scripts/box-crypt.mjs dec .tmp-ner-models.enc .tmp-ner-models.tar
           rm -f .tmp-ner-models.enc
           tar --force-local -xf .tmp-ner-models.tar -C server
           rm -f .tmp-ner-models.tar
           curl -fsSL --retry 3 --max-time 600 -o .tmp-poppler-ffmpeg.tar "$base/win-poppler-ffmpeg-cache.tar"
-          echo "2366c17a30d33c036882e3117eafb181e9647d1ff56d62a3b987dbc982f96d36  .tmp-poppler-ffmpeg.tar" | sha256sum -c -
+          echo "f2123812800fbe63847400a73ed38694843c23919dbd9101aa08e102973ed794  .tmp-poppler-ffmpeg.tar" | sha256sum -c -
           curl -fsSL --retry 3 --max-time 600 -o .tmp-tess-whisper.tar.gz "$base/win-tess-whisper-bin.tar.gz"
-          echo "a107fc48b611f7b06faf8e09deea14170d73c69a0ca446b45ef897e33a347c10  .tmp-tess-whisper.tar.gz" | sha256sum -c -
+          echo "c661b8752068c2e1e5df17ad0b0acc23fe31b41594e9355fdea0bab65b726557  .tmp-tess-whisper.tar.gz" | sha256sum -c -
 
       - name: Build shared/web & assemble dual-insurance Windows sidecar
         shell: bash
