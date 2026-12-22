@@ -1,4 +1,4 @@
-name: v0.63.1 Windows Build & Real-Device Acceptance
+name: v0.63.2 Windows Build & Real-Device Acceptance
 
 on:
   workflow_dispatch:
@@ -78,15 +78,15 @@ jobs:
           echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
           base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0630"
           curl -fsSL --retry 3 --max-time 900 -o .tmp-ner-models.enc "$base/ner-models.enc"
-          echo "0f6de3fcd58f1e80cd6be3d66222f8ed6235f512a229a161973a793672fb90cb  .tmp-ner-models.enc" | sha256sum -c -
+          echo "2159af6bf7fb84fc8c154675265eabb811e965dd20a9a66ce749a7383b0804dc  .tmp-ner-models.enc" | sha256sum -c -
           node scripts/box-crypt.mjs dec .tmp-ner-models.enc .tmp-ner-models.tar
           rm -f .tmp-ner-models.enc
           tar --force-local -xf .tmp-ner-models.tar -C server
           rm -f .tmp-ner-models.tar
           curl -fsSL --retry 3 --max-time 600 -o .tmp-poppler-ffmpeg.tar "$base/win-poppler-ffmpeg-cache.tar"
-          echo "f2123812800fbe63847400a73ed38694843c23919dbd9101aa08e102973ed794  .tmp-poppler-ffmpeg.tar" | sha256sum -c -
+          echo "2366c17a30d33c036882e3117eafb181e9647d1ff56d62a3b987dbc982f96d36  .tmp-poppler-ffmpeg.tar" | sha256sum -c -
           curl -fsSL --retry 3 --max-time 600 -o .tmp-tess-whisper.tar.gz "$base/win-tess-whisper-bin.tar.gz"
-          echo "c661b8752068c2e1e5df17ad0b0acc23fe31b41594e9355fdea0bab65b726557  .tmp-tess-whisper.tar.gz" | sha256sum -c -
+          echo "a107fc48b611f7b06faf8e09deea14170d73c69a0ca446b45ef897e33a347c10  .tmp-tess-whisper.tar.gz" | sha256sum -c -
 
       - name: Build shared/web & assemble dual-insurance Windows sidecar
         shell: bash
@@ -135,11 +135,11 @@ jobs:
           test -s "$EXE"
           test -s "$SIG"
           mkdir -p ../win-out
-          cp "$EXE" "../win-out/在案_0.63.1_x64-setup.exe"
-          cp "$SIG" "../win-out/在案_0.63.1_x64-setup.exe.sig"
-          (cd ../win-out && sha256sum "在案_0.63.1_x64-setup.exe" "在案_0.63.1_x64-setup.exe.sig" | tee win.sha256)
-          node ../scripts/box-crypt.mjs enc "../win-out/在案_0.63.1_x64-setup.exe" "../win-out/win-setup.exe.enc"
-          rm -f "../win-out/在案_0.63.1_x64-setup.exe"
+          cp "$EXE" "../win-out/在案_0.63.2_x64-setup.exe"
+          cp "$SIG" "../win-out/在案_0.63.2_x64-setup.exe.sig"
+          (cd ../win-out && sha256sum "在案_0.63.2_x64-setup.exe" "在案_0.63.2_x64-setup.exe.sig" | tee win.sha256)
+          node ../scripts/box-crypt.mjs enc "../win-out/在案_0.63.2_x64-setup.exe" "../win-out/win-setup.exe.enc"
+          rm -f "../win-out/在案_0.63.2_x64-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -178,15 +178,15 @@ jobs:
           rm -f .open-key
           bash scripts/unlock.sh
           rm -f .tauri-updater.key
-          node scripts/box-crypt.mjs dec win-in/win-setup.exe.enc "win-in/在案_0.63.1_x64-setup.exe"
+          node scripts/box-crypt.mjs dec win-in/win-setup.exe.enc "win-in/在案_0.63.2_x64-setup.exe"
           rm -f win-in/win-setup.exe.enc
           (cd win-in && sha256sum -c win.sha256)
 
-      - name: Silently install 在案_0.63.1_x64-setup.exe & verify 0 forbidden word
+      - name: Silently install 在案_0.63.2_x64-setup.exe & verify 0 forbidden word
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = Resolve-Path "win-in\在案_0.63.1_x64-setup.exe"
+          $exe = Resolve-Path "win-in\在案_0.63.2_x64-setup.exe"
           Start-Process -FilePath $exe.Path -ArgumentList "/S" -Wait
           $inst = Join-Path $env:LOCALAPPDATA "ZaiAnDesktop"
           if (-not (Test-Path $inst)) { throw "Install dir not found: $inst" }
@@ -240,7 +240,17 @@ jobs:
             trap - RETURN
           }
 
+          npm ci --no-audit --no-fund >/dev/null
+          npm run build -w @zaian/shared >/dev/null
           run_mode "win-clean-bundled-python" 18787 "python" "" "1"
+          # Run full N09(166/166) + N10/N11(9/9) + 155 API routes + 8 archival + PRD 28-step on installed Windows sidecar (Clean PATH, no system python)
+          mkdir -p "$PWD/accept-data-master-win"
+          WIN_MASTER_DATA=$(cygpath -w "$PWD/accept-data-master-win")
+          PATH="$CLEAN_PATH" ZAIAN_DATA_DIR="$WIN_MASTER_DATA" PORT=18795 "$SC_POSIX/node.exe" "$WIN_SIDECAR\launcher.mjs" > "accept-reports/win-master.server.log" 2>&1 &
+          MPID=$!
+          for i in $(seq 1 60); do curl -fsS "http://127.0.0.1:18795/api/health" >/dev/null 2>&1 && break; sleep 1; done
+          BASE_URL="http://127.0.0.1:18795" QA3_DIR="$PWD/verify-0631-fixtures" OUT_DIR="$PWD/accept-reports/master-win-clean" npx tsx desktop/ci/run-master-acceptance.mjs
+          kill $MPID 2>/dev/null || true; wait $MPID 2>/dev/null || true
           run_mode "win-clean-force-wasm"     18788 "wasm"   "1" "1"
           run_mode "win-with-sys-python"      18789 "python" "" "0"
 
