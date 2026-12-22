@@ -1,4 +1,4 @@
-name: v0.63.0 Windows Build & Real-Device Acceptance
+name: v0.63.1 Windows Build & Real-Device Acceptance
 
 on:
   workflow_dispatch:
@@ -78,7 +78,7 @@ jobs:
           echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
           base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0630"
           curl -fsSL --retry 3 --max-time 900 -o .tmp-ner-models.enc "$base/ner-models.enc"
-          echo "628036f23a5ba26f79fde8ea2f65353110fe385b8156e06a3e0fa018566b9911  .tmp-ner-models.enc" | sha256sum -c -
+          echo "0f6de3fcd58f1e80cd6be3d66222f8ed6235f512a229a161973a793672fb90cb  .tmp-ner-models.enc" | sha256sum -c -
           node scripts/box-crypt.mjs dec .tmp-ner-models.enc .tmp-ner-models.tar
           rm -f .tmp-ner-models.enc
           tar --force-local -xf .tmp-ner-models.tar -C server
@@ -135,11 +135,11 @@ jobs:
           test -s "$EXE"
           test -s "$SIG"
           mkdir -p ../win-out
-          cp "$EXE" "../win-out/在案_0.63.0_x64-setup.exe"
-          cp "$SIG" "../win-out/在案_0.63.0_x64-setup.exe.sig"
-          (cd ../win-out && sha256sum "在案_0.63.0_x64-setup.exe" "在案_0.63.0_x64-setup.exe.sig" | tee win.sha256)
-          node ../scripts/box-crypt.mjs enc "../win-out/在案_0.63.0_x64-setup.exe" "../win-out/win-setup.exe.enc"
-          rm -f "../win-out/在案_0.63.0_x64-setup.exe"
+          cp "$EXE" "../win-out/在案_0.63.1_x64-setup.exe"
+          cp "$SIG" "../win-out/在案_0.63.1_x64-setup.exe.sig"
+          (cd ../win-out && sha256sum "在案_0.63.1_x64-setup.exe" "在案_0.63.1_x64-setup.exe.sig" | tee win.sha256)
+          node ../scripts/box-crypt.mjs enc "../win-out/在案_0.63.1_x64-setup.exe" "../win-out/win-setup.exe.enc"
+          rm -f "../win-out/在案_0.63.1_x64-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -178,15 +178,15 @@ jobs:
           rm -f .open-key
           bash scripts/unlock.sh
           rm -f .tauri-updater.key
-          node scripts/box-crypt.mjs dec win-in/win-setup.exe.enc "win-in/在案_0.63.0_x64-setup.exe"
+          node scripts/box-crypt.mjs dec win-in/win-setup.exe.enc "win-in/在案_0.63.1_x64-setup.exe"
           rm -f win-in/win-setup.exe.enc
           (cd win-in && sha256sum -c win.sha256)
 
-      - name: Silently install 在案_0.63.0_x64-setup.exe & verify 0 forbidden word
+      - name: Silently install 在案_0.63.1_x64-setup.exe & verify 0 forbidden word
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = Resolve-Path "win-in\在案_0.63.0_x64-setup.exe"
+          $exe = Resolve-Path "win-in\在案_0.63.1_x64-setup.exe"
           Start-Process -FilePath $exe.Path -ArgumentList "/S" -Wait
           $inst = Join-Path $env:LOCALAPPDATA "ZaiAnDesktop"
           if (-not (Test-Path $inst)) { throw "Install dir not found: $inst" }
@@ -234,6 +234,7 @@ jobs:
             curl -fsS "http://127.0.0.1:$port/api/health"
             echo ""
             BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-e2e-v062/fixtures"               EXPECT_ENGINE="$expect_eng" OUT_JSON="$out_json"               "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs
+            BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-0631-fixtures" SIDECAR_DIR="$WIN_SIDECAR" OUT_JSON="$PWD/accept-reports/$mode-n01-n08.json" "$SC_POSIX/node.exe" desktop/ci/accept-n01-n08-live.mjs
             kill $spid 2>/dev/null || true
             wait $spid 2>/dev/null || true
             trap - RETURN
