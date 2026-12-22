@@ -116,9 +116,9 @@ jobs:
           lipo -info "$BIN" | grep -q "x86_64"
           # Verify 0 forbidden word in Info.plist & app names
           ! grep -q "非诉" "$APP/Contents/Info.plist"
-          # Build updater .app.tar.gz and sign with Tauri updater key
+          # Build updater .app.tar.gz (non-sparse; 旧客户端 tar 不展开 GNU.sparse) and sign
           mkdir -p ../mac-out
-          COPYFILE_DISABLE=1 tar czf "../mac-out/在案_0.63.0.app.tar.gz" -C "$B" "在案.app"
+          bash ../desktop/ci/pack-mac-updater-tar.sh "$APP" "../mac-out/在案_0.63.0.app.tar.gz"
           npx tauri signer sign "../mac-out/在案_0.63.0.app.tar.gz"
           test -s "../mac-out/在案_0.63.0.app.tar.gz.sig"
           rm -f ../.tauri-updater.key
