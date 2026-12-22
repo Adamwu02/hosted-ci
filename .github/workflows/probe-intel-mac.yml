@@ -1,0 +1,14 @@
+name: Probe macos-15-intel runner availability
+on:
+  workflow_dispatch:
+jobs:
+  probe-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 5
+    steps:
+      - name: Check Intel macOS runner
+        run: |
+          uname -a
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+          echo "INTEL_MAC_RUNNER_AVAILABLE=true"
