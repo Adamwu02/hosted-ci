@@ -50,7 +50,7 @@ jobs:
 
   build-mac:
     needs: handshake
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
@@ -93,9 +93,18 @@ jobs:
         run: |
           set -euo pipefail
           bash desktop/ci/assemble-sidecar.sh
-          # Verify bundled portable x64 Python + PyMuPDF works natively on Intel runner
-          desktop/sidecar-mac/tools/python-x64/bin/python3 -c "import fitz, PIL, numpy; print('MAC_X64_PY_OK', fitz.__doc__[:30])"
-          test -x desktop/sidecar-mac/tools/python-arm64/bin/python3
+          # Verify bundled portable Python + PyMuPDF for both chips (native arm64 run; x64 run via Rosetta when on Apple silicon)
+          desktop/sidecar-mac/tools/python-arm64/bin/python3 -c "import fitz, PIL, numpy; print('MAC_ARM64_PY_OK', fitz.__doc__[:30])"
+          test -x desktop/sidecar-mac/tools/python-x64/bin/python3
+          if [ "$(uname -m)" = "x86_64" ]; then
+            desktop/sidecar-mac/tools/python-x64/bin/python3 -c "import fitz, PIL, numpy; print('MAC_X64_PY_OK', fitz.__doc__[:30])"
+          elif arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 desktop/sidecar-mac/tools/python-x64/bin/python3 -c "import fitz, PIL, numpy; print('MAC_X64_PY_OK_ROSETTA', fitz.__doc__[:30])"
+          else
+            lipo -archs desktop/sidecar-mac/tools/python-x64/bin/python3 || file desktop/sidecar-mac/tools/python-x64/bin/python3
+            file desktop/sidecar-mac/tools/python-x64/bin/python3 | grep -q x86_64
+            echo "MAC_X64_PY_PRESENT (Rosetta unavailable; arch checked statically)"
+          fi
 
       - name: Build Universal .app, sign .app.tar.gz & package DMG with Applications shortcut
         run: |
