@@ -1,4 +1,4 @@
-name: v0.63.1 macOS Universal Build & Real-Device Acceptance
+name: v0.63.2 macOS Universal Build & Real-Device Acceptance
 
 on:
   workflow_dispatch:
@@ -78,11 +78,11 @@ jobs:
           base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0630"
           mkdir -p "$RUNNER_TEMP/tools"
           curl -fsSL --retry 3 --max-time 600 -o "$RUNNER_TEMP/tools/tools-x64.tar" "$base/tools-x64-cache.tar"
-          echo "194cb3663ec507fc8ea91f242e1374dc04cf874520176c64caf8a2480461f0ec  $RUNNER_TEMP/tools/tools-x64.tar" | shasum -a 256 -c -
+          echo "cd567145ba4b807dd26b4f963fbfc157ef906cdad2f37006ede925efe3e2cc62  $RUNNER_TEMP/tools/tools-x64.tar" | shasum -a 256 -c -
           curl -fsSL --retry 3 --max-time 600 -o "$RUNNER_TEMP/tools/tools-arm64.tar" "$base/tools-arm64-cache.tar"
-          echo "61386b314330eec65a7ee23d770d60c1c4106957ca897d328a7121e6fc28c7d5  $RUNNER_TEMP/tools/tools-arm64.tar" | shasum -a 256 -c -
+          echo "767c7a58ef2ce1dbf02c3f529b76fde4bf5612f2482f27bf4c3cc14bd2491ea5  $RUNNER_TEMP/tools/tools-arm64.tar" | shasum -a 256 -c -
           curl -fsSL --retry 3 --max-time 900 -o "$RUNNER_TEMP/ner-models.enc" "$base/ner-models.enc"
-          echo "0f6de3fcd58f1e80cd6be3d66222f8ed6235f512a229a161973a793672fb90cb  $RUNNER_TEMP/ner-models.enc" | shasum -a 256 -c -
+          echo "2159af6bf7fb84fc8c154675265eabb811e965dd20a9a66ce749a7383b0804dc  $RUNNER_TEMP/ner-models.enc" | shasum -a 256 -c -
           node scripts/box-crypt.mjs dec "$RUNNER_TEMP/ner-models.enc" "$RUNNER_TEMP/ner-models.tar"
           rm -f "$RUNNER_TEMP/ner-models.enc"
           tar xf "$RUNNER_TEMP/ner-models.tar" -C server
@@ -132,23 +132,23 @@ jobs:
           ! grep -q "非诉" "$APP/Contents/Info.plist"
           # Build updater .app.tar.gz (non-sparse; 旧客户端 tar 不展开 GNU.sparse) and sign
           mkdir -p ../mac-out
-          bash ../desktop/ci/pack-mac-updater-tar.sh "$APP" "../mac-out/在案_0.63.1.app.tar.gz"
-          npx tauri signer sign "../mac-out/在案_0.63.1.app.tar.gz"
-          test -s "../mac-out/在案_0.63.1.app.tar.gz.sig"
+          bash ../desktop/ci/pack-mac-updater-tar.sh "$APP" "../mac-out/在案_0.63.2.app.tar.gz"
+          npx tauri signer sign "../mac-out/在案_0.63.2.app.tar.gz"
+          test -s "../mac-out/在案_0.63.2.app.tar.gz.sig"
           rm -f ../.tauri-updater.key
           # Build DMG with 在案.app + Applications symlink
           ST=$(mktemp -d)
           cp -R "$APP" "$ST/在案.app"
           ln -s /Applications "$ST/Applications"
-          hdiutil create -volname "在案" -srcfolder "$ST" -ov -format UDZO "../mac-out/在案_0.63.1_universal.dmg"
+          hdiutil create -volname "在案" -srcfolder "$ST" -ov -format UDZO "../mac-out/在案_0.63.2_universal.dmg"
           rm -rf "$ST"
-          hdiutil verify "../mac-out/在案_0.63.1_universal.dmg"
-          (cd ../mac-out && shasum -a 256 "在案_0.63.1_universal.dmg" "在案_0.63.1.app.tar.gz" "在案_0.63.1.app.tar.gz.sig" | tee mac.sha256)
+          hdiutil verify "../mac-out/在案_0.63.2_universal.dmg"
+          (cd ../mac-out && shasum -a 256 "在案_0.63.2_universal.dmg" "在案_0.63.2.app.tar.gz" "在案_0.63.2.app.tar.gz.sig" | tee mac.sha256)
           cp ../.mac-lipo.txt ../mac-out/lipo.txt
           # Encrypt binaries before uploading artifact
-          node ../scripts/box-crypt.mjs enc "../mac-out/在案_0.63.1_universal.dmg" "../mac-out/mac-universal.dmg.enc"
-          node ../scripts/box-crypt.mjs enc "../mac-out/在案_0.63.1.app.tar.gz" "../mac-out/mac-app.tar.gz.enc"
-          rm -f "../mac-out/在案_0.63.1_universal.dmg" "../mac-out/在案_0.63.1.app.tar.gz"
+          node ../scripts/box-crypt.mjs enc "../mac-out/在案_0.63.2_universal.dmg" "../mac-out/mac-universal.dmg.enc"
+          node ../scripts/box-crypt.mjs enc "../mac-out/在案_0.63.2.app.tar.gz" "../mac-out/mac-app.tar.gz.enc"
+          rm -f "../mac-out/在案_0.63.2_universal.dmg" "../mac-out/在案_0.63.2.app.tar.gz"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -197,9 +197,9 @@ jobs:
           rm -f .open-key
           bash scripts/unlock.sh
           rm -f .tauri-updater.key
-          node scripts/box-crypt.mjs dec mac-in/mac-universal.dmg.enc "mac-in/在案_0.63.1_universal.dmg"
+          node scripts/box-crypt.mjs dec mac-in/mac-universal.dmg.enc "mac-in/在案_0.63.2_universal.dmg"
           rm -f mac-in/mac-universal.dmg.enc mac-in/mac-app.tar.gz.enc
-          hdiutil attach -nobrowse -mountpoint /Volumes/zaian-dmg "mac-in/在案_0.63.1_universal.dmg"
+          hdiutil attach -nobrowse -mountpoint /Volumes/zaian-dmg "mac-in/在案_0.63.2_universal.dmg"
           ls -la /Volumes/zaian-dmg
           test -d "/Volumes/zaian-dmg/在案.app"
           test -L "/Volumes/zaian-dmg/Applications"
