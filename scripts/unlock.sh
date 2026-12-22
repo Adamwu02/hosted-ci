@@ -1,13 +1,13 @@
 #!/bin/bash
 # 在已 checkout 的仓库根目录运行。需要环境变量 OPEN_KEY。
-# v0.62.0 从阿里云香港 OSS 临时中转目录 tmp-ci-v0620/ 拉取加密源码包并校验 SHA-256 后解密。
+# v0.63.0 从阿里云香港 OSS 临时中转目录 tmp-ci-v0630/ 拉取加密源码包并校验 SHA-256 后解密。
 set +x
 set -euo pipefail
 : "${OPEN_KEY:?}"
 echo "::add-mask::$OPEN_KEY"
 TMP="${RUNNER_TEMP:-/tmp}"
-SRC_URL="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0620/src.enc"
-SRC_SHA="83ec80328f1e357d5630da1fa7e3e0ffe1d0d087485f958c07767f7cdba6699e"
+SRC_URL="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0630/src.enc"
+SRC_SHA="02fe14e90caac3ec1033995a99287f51da6ebb6b9ff670f337a15174a8740d71"
 curl -fsSL --retry 3 --connect-timeout 30 --max-time 600 -o "$TMP/src.enc" "$SRC_URL"
 node -e '
 const fs=require("fs"),c=require("crypto");

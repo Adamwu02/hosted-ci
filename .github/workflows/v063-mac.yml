@@ -1,0 +1,243 @@
+name: v0.63.0 macOS Universal Build & Real-Device Acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: One-time RSA key exchange
+        run: |
+          set +x
+          set -euo pipefail
+          openssl genrsa -out priv.pem 2048 2>/dev/null
+          openssl rsa -in priv.pem -pubout -out pub.pem 2>/dev/null
+          BR="ex-${GITHUB_RUN_ID}"
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git checkout --orphan "$BR"
+          git rm -rf . >/dev/null 2>&1 || true
+          mkdir -p exchange
+          cp pub.pem exchange/pub.pem
+          git add exchange/pub.pem
+          git commit -m "exchange pub" >/dev/null
+          git push origin "$BR"
+          for i in $(seq 1 90); do
+            if git fetch origin "$BR" >/dev/null 2>&1 && git show "origin/$BR:exchange/box.b64" > box.b64 2>/dev/null; then
+              break
+            fi
+            sleep 3
+          done
+          test -s box.b64
+          git checkout main -- scripts/unwrap-key.mjs
+          node scripts/unwrap-key.mjs priv.pem box.b64 .open-key
+          rm -f priv.pem pub.pem box.b64
+          git push origin --delete "$BR" >/dev/null 2>&1 || true
+      - uses: actions/cache/save@v4
+        with:
+          path: .open-key
+          key: open-v063-mac-${{ github.run_id }}
+          enableCrossOsArchive: true
+
+  build-mac:
+    needs: handshake
+    runs-on: macos-15-intel
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-v063-mac-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+
+      - name: Unlock source & fetch macOS tools/NER from OSS staging
+        run: |
+          set +x
+          set -euo pipefail
+          export OPEN_KEY=$(tr -d '\n\r' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          echo "OPEN_KEY=$OPEN_KEY" >> "$GITHUB_ENV"
+          base="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0630"
+          mkdir -p "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 3 --max-time 600 -o "$RUNNER_TEMP/tools/tools-x64.tar" "$base/tools-x64-cache.tar"
+          echo "194cb3663ec507fc8ea91f242e1374dc04cf874520176c64caf8a2480461f0ec  $RUNNER_TEMP/tools/tools-x64.tar" | shasum -a 256 -c -
+          curl -fsSL --retry 3 --max-time 600 -o "$RUNNER_TEMP/tools/tools-arm64.tar" "$base/tools-arm64-cache.tar"
+          echo "61386b314330eec65a7ee23d770d60c1c4106957ca897d328a7121e6fc28c7d5  $RUNNER_TEMP/tools/tools-arm64.tar" | shasum -a 256 -c -
+          curl -fsSL --retry 3 --max-time 900 -o "$RUNNER_TEMP/ner-models.enc" "$base/ner-models.enc"
+          echo "628036f23a5ba26f79fde8ea2f65353110fe385b8156e06a3e0fa018566b9911  $RUNNER_TEMP/ner-models.enc" | shasum -a 256 -c -
+          node scripts/box-crypt.mjs dec "$RUNNER_TEMP/ner-models.enc" "$RUNNER_TEMP/ner-models.tar"
+          rm -f "$RUNNER_TEMP/ner-models.enc"
+          tar xf "$RUNNER_TEMP/ner-models.tar" -C server
+          rm -f "$RUNNER_TEMP/ner-models.tar"
+          echo "TOOLS_DIR=$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
+
+      - name: Assemble dual-insurance macOS Universal sidecar
+        run: |
+          set -euo pipefail
+          bash desktop/ci/assemble-sidecar.sh
+          # Verify bundled portable x64 Python + PyMuPDF works natively on Intel runner
+          desktop/sidecar-mac/tools/python-x64/bin/python3 -c "import fitz, PIL, numpy; print('MAC_X64_PY_OK', fitz.__doc__[:30])"
+          test -x desktop/sidecar-mac/tools/python-arm64/bin/python3
+
+      - name: Build Universal .app, sign .app.tar.gz & package DMG with Applications shortcut
+        run: |
+          set +x
+          set -euo pipefail
+          cd desktop
+          npm ci --no-audit --no-fund
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+          npx tauri build --bundles app --target universal-apple-darwin
+          B="src-tauri/target/universal-apple-darwin/release/bundle/macos"
+          APP=$(ls -d "$B"/*.app | head -1)
+          echo "Built APP: $APP"
+          test "$(basename "$APP")" = "在案.app"
+          # Verify Universal binary (arm64 + x86_64)
+          BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+          lipo -info "$BIN" | tee ../.mac-lipo.txt
+          lipo -info "$BIN" | grep -q "arm64"
+          lipo -info "$BIN" | grep -q "x86_64"
+          # Verify 0 forbidden word in Info.plist & app names
+          ! grep -q "非诉" "$APP/Contents/Info.plist"
+          # Build updater .app.tar.gz and sign with Tauri updater key
+          mkdir -p ../mac-out
+          COPYFILE_DISABLE=1 tar czf "../mac-out/在案_0.63.0.app.tar.gz" -C "$B" "在案.app"
+          npx tauri signer sign "../mac-out/在案_0.63.0.app.tar.gz"
+          test -s "../mac-out/在案_0.63.0.app.tar.gz.sig"
+          rm -f ../.tauri-updater.key
+          # Build DMG with 在案.app + Applications symlink
+          ST=$(mktemp -d)
+          cp -R "$APP" "$ST/在案.app"
+          ln -s /Applications "$ST/Applications"
+          hdiutil create -volname "在案" -srcfolder "$ST" -ov -format UDZO "../mac-out/在案_0.63.0_universal.dmg"
+          rm -rf "$ST"
+          hdiutil verify "../mac-out/在案_0.63.0_universal.dmg"
+          (cd ../mac-out && shasum -a 256 "在案_0.63.0_universal.dmg" "在案_0.63.0.app.tar.gz" "在案_0.63.0.app.tar.gz.sig" | tee mac.sha256)
+          cp ../.mac-lipo.txt ../mac-out/lipo.txt
+          # Encrypt binaries before uploading artifact
+          node ../scripts/box-crypt.mjs enc "../mac-out/在案_0.63.0_universal.dmg" "../mac-out/mac-universal.dmg.enc"
+          node ../scripts/box-crypt.mjs enc "../mac-out/在案_0.63.0.app.tar.gz" "../mac-out/mac-app.tar.gz.enc"
+          rm -f "../mac-out/在案_0.63.0_universal.dmg" "../mac-out/在案_0.63.0.app.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-dist-enc
+          path: mac-out/
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+
+  accept-mac:
+    needs: [handshake, build-mac]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: arm64
+            runner: macos-14
+            pydir: python-arm64
+          - label: intel
+            runner: macos-15-intel
+            pydir: python-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-v063-mac-${{ github.run_id }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-dist-enc
+          path: mac-in
+
+      - name: Decrypt DMG, mount & verify Applications shortcut, install to /Applications/在案.app
+        run: |
+          set +x
+          set -euo pipefail
+          uname -m
+          export OPEN_KEY=$(tr -d '\n\r' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          rm -f .tauri-updater.key
+          node scripts/box-crypt.mjs dec mac-in/mac-universal.dmg.enc "mac-in/在案_0.63.0_universal.dmg"
+          rm -f mac-in/mac-universal.dmg.enc mac-in/mac-app.tar.gz.enc
+          hdiutil attach -nobrowse -mountpoint /Volumes/zaian-dmg "mac-in/在案_0.63.0_universal.dmg"
+          ls -la /Volumes/zaian-dmg
+          test -d "/Volumes/zaian-dmg/在案.app"
+          test -L "/Volumes/zaian-dmg/Applications"
+          test "$(readlink /Volumes/zaian-dmg/Applications)" = "/Applications"
+          ! find /Volumes/zaian-dmg -maxdepth 2 -name '*非诉*' | grep -q .
+          rm -rf "/Applications/在案.app"
+          cp -R "/Volumes/zaian-dmg/在案.app" /Applications/
+          hdiutil detach /Volumes/zaian-dmg -force || true
+          codesign --verify --deep --strict "/Applications/在案.app"
+          BIN="/Applications/在案.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' '/Applications/在案.app/Contents/Info.plist')"
+          mkdir -p accept-reports
+          echo "DMG_MOUNT_INSTALL_OK arch=$(uname -m)" > "accept-reports/mac-${{ matrix.label }}-install.txt"
+          lipo -info "$BIN" >> "accept-reports/mac-${{ matrix.label }}-install.txt"
+
+      - name: Run 2-mode macOS Real-Device Acceptance (Bundled Python + Forced WASM)
+        run: |
+          set -euo pipefail
+          SC="/Applications/在案.app/Contents/Resources/sidecar"
+          test -x "$SC/node"
+          test -x "$SC/tools/${{ matrix.pydir }}/bin/python3"
+          "$SC/tools/${{ matrix.pydir }}/bin/python3" -c "import platform, fitz; print('MAC_BUNDLED_PY_OK', platform.machine(), fitz.__doc__[:25])"
+          CLEAN_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+
+          run_mode() {
+            local mode="$1" port="$2" expect_eng="$3" force_wasm="$4"
+            local data_dir="$RUNNER_TEMP/accept-$mode"
+            local out_json="$PWD/accept-reports/$mode.json"
+            rm -rf "$data_dir" && mkdir -p "$data_dir"
+            PATH="$CLEAN_PATH" ZAIAN_DATA_DIR="$data_dir" PORT="$port" ZAIAN_FORCE_WASM="$force_wasm"               "$SC/node" "$SC/launcher.mjs" > "accept-reports/$mode.server.log" 2>&1 &
+            local spid=$!
+            trap "kill $spid 2>/dev/null || true" RETURN
+            for i in $(seq 1 60); do
+              if curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            curl -fsS "http://127.0.0.1:$port/api/health"
+            echo ""
+            BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-e2e-v062/fixtures"               EXPECT_ENGINE="$expect_eng" OUT_JSON="$out_json"               "$SC/node" desktop/ci/accept-v062.mjs
+            kill $spid 2>/dev/null || true
+            wait $spid 2>/dev/null || true
+            trap - RETURN
+          }
+
+          run_mode "mac-${{ matrix.label }}-bundled-python" 18787 "python" ""
+          run_mode "mac-${{ matrix.label }}-force-wasm"     18788 "wasm"   "1"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-${{ matrix.label }}-accept-reports
+          path: accept-reports/
+          retention-days: 3
+          if-no-files-found: error
