@@ -1,0 +1,118 @@
+name: v0.63.1 macOS Serial Real-Device Acceptance (Prebuilt DMG)
+
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: "Arch label (intel or arm64)"
+        required: true
+        default: "intel"
+      runner:
+        description: "GitHub runner (macos-15-intel or macos-15)"
+        required: true
+        default: "macos-15-intel"
+      pydir:
+        description: "Bundled python dir (python-x64 or python-arm64)"
+        required: true
+        default: "python-x64"
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  accept-mac:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@v4
+        with:
+          path: .open-key
+          key: open-v063-mac-51077496456
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+
+      - name: Fetch prebuilt encrypted DMG from OSS staging
+        run: |
+          set -euo pipefail
+          mkdir -p mac-in
+          curl -fsSL --retry 3 --max-time 600 -o mac-in/mac-universal.dmg.enc "https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0630/mac-universal.dmg.enc"
+          ls -lh mac-in/mac-universal.dmg.enc
+
+      - name: Decrypt DMG, mount & verify Applications shortcut, install to /Applications/在案.app
+        run: |
+          set +x
+          set -euo pipefail
+          uname -m
+          export OPEN_KEY=$(tr -d '\n\r' < .open-key)
+          echo "::add-mask::$OPEN_KEY"
+          rm -f .open-key
+          bash scripts/unlock.sh
+          rm -f .tauri-updater.key
+          node scripts/box-crypt.mjs dec mac-in/mac-universal.dmg.enc "mac-in/在案_0.63.1_universal.dmg"
+          rm -f mac-in/mac-universal.dmg.enc
+          hdiutil attach -nobrowse -mountpoint /Volumes/zaian-dmg "mac-in/在案_0.63.1_universal.dmg"
+          ls -la /Volumes/zaian-dmg
+          test -d "/Volumes/zaian-dmg/在案.app"
+          test -L "/Volumes/zaian-dmg/Applications"
+          test "$(readlink /Volumes/zaian-dmg/Applications)" = "/Applications"
+          ! find /Volumes/zaian-dmg -maxdepth 2 -name '*非诉*' | grep -q .
+          rm -rf "/Applications/在案.app"
+          cp -R "/Volumes/zaian-dmg/在案.app" /Applications/
+          hdiutil detach /Volumes/zaian-dmg -force || true
+          codesign --verify --deep --strict "/Applications/在案.app"
+          BIN="/Applications/在案.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' '/Applications/在案.app/Contents/Info.plist')"
+          mkdir -p accept-reports
+          echo "DMG_MOUNT_INSTALL_OK arch=$(uname -m)" > "accept-reports/mac-${{ inputs.label }}-install.txt"
+          lipo -info "$BIN" >> "accept-reports/mac-${{ inputs.label }}-install.txt"
+
+      - name: Run 2-mode macOS Real-Device Acceptance (Bundled Python + Forced WASM)
+        run: |
+          set -euo pipefail
+          SC="/Applications/在案.app/Contents/Resources/sidecar"
+          test -x "$SC/node"
+          test -x "$SC/tools/${{ inputs.pydir }}/bin/python3"
+          "$SC/tools/${{ inputs.pydir }}/bin/python3" -c "import platform, fitz; print('MAC_BUNDLED_PY_OK', platform.machine(), fitz.__doc__[:25])"
+          CLEAN_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+
+          run_mode() {
+            local mode="$1" port="$2" expect_eng="$3" force_wasm="$4"
+            local data_dir="$RUNNER_TEMP/accept-$mode"
+            local out_json="$PWD/accept-reports/$mode.json"
+            rm -rf "$data_dir" && mkdir -p "$data_dir"
+            PATH="$CLEAN_PATH" ZAIAN_DATA_DIR="$data_dir" PORT="$port" ZAIAN_FORCE_WASM="$force_wasm" \
+              "$SC/node" "$SC/launcher.mjs" > "accept-reports/$mode.server.log" 2>&1 &
+            local spid=$!
+            trap "kill $spid 2>/dev/null || true" RETURN
+            for i in $(seq 1 60); do
+              if curl -fsS "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            curl -fsS "http://127.0.0.1:$port/api/health"
+            echo ""
+            BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-e2e-v062/fixtures" \
+              EXPECT_ENGINE="$expect_eng" OUT_JSON="$out_json" \
+              "$SC/node" desktop/ci/accept-v062.mjs
+            BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-0631-fixtures" SIDECAR_DIR="$SC" \
+              OUT_JSON="$PWD/accept-reports/$mode-n01-n08.json" \
+              "$SC/node" desktop/ci/accept-n01-n08-live.mjs
+            kill $spid 2>/dev/null || true
+            wait $spid 2>/dev/null || true
+            trap - RETURN
+          }
+
+          run_mode "mac-${{ inputs.label }}-bundled-python" 18787 "python" ""
+          run_mode "mac-${{ inputs.label }}-force-wasm"     18788 "wasm"   "1"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-${{ inputs.label }}-accept-reports
+          path: accept-reports/
+          retention-days: 3
+          if-no-files-found: error
