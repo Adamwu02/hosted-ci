@@ -7,7 +7,7 @@ set -euo pipefail
 echo "::add-mask::$OPEN_KEY"
 TMP="${RUNNER_TEMP:-/tmp}"
 SRC_URL="https://zaian-releases-hk.oss-cn-hongkong.aliyuncs.com/tmp-ci-v0630/zaian-0640-src.tar.gz.enc"
-SRC_SHA="be4c854cc9d400d02fa0ddc049107ff20e913cf6a75a4b46d40ca46f9593c9bb"
+SRC_SHA="d48fea04dd8013f4ee44bb946a35e20bc012bb564a454f561c4f950efdfe5ede"
 curl -fsSL --retry 3 --connect-timeout 30 --max-time 600 -o "$TMP/src.enc" "$SRC_URL"
 node -e '
 const fs=require("fs"),c=require("crypto");
