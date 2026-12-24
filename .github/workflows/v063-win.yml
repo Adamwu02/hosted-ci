@@ -244,7 +244,7 @@ jobs:
 
           npm ci --no-audit --no-fund >/dev/null
           npm run build -w @zaian/shared >/dev/null
-          npx vitest run server/tests/v065_remediation.test.ts server/tests/v065_patent_address_redaction.test.ts --reporter=json --outputFile=accept-reports/win-v065-vitest.json
+          npx vitest run server/tests/v065_remediation.test.ts server/tests/v065_patent_address_redaction.test.ts server/tests/v065_incremental_ae.test.ts --reporter=json --outputFile=accept-reports/win-v065-vitest.json
           run_mode "win-clean-bundled-python" 18787 "python" "" "1"
           mkdir -p "$PWD/accept-data-master-win"
           WIN_MASTER_DATA=$(cygpath -w "$PWD/accept-data-master-win")
