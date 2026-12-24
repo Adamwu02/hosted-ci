@@ -1,4 +1,4 @@
-name: v0.64.0 Windows Build & Real-Device Acceptance
+name: v0.65.0 Windows Build & Real-Device Acceptance
 
 on:
   workflow_dispatch:
@@ -109,7 +109,6 @@ jobs:
           ls -la desktop/sidecar-win/
           ls -la desktop/sidecar-win/tools/
 
-
       - name: Bundle chrome-headless-shell for 检索存证 (win64)
         shell: bash
         run: |
@@ -135,11 +134,11 @@ jobs:
           test -s "$EXE"
           test -s "$SIG"
           mkdir -p ../win-out
-          cp "$EXE" "../win-out/在案_0.64.0_x64-setup.exe"
-          cp "$SIG" "../win-out/在案_0.64.0_x64-setup.exe.sig"
-          (cd ../win-out && sha256sum "在案_0.64.0_x64-setup.exe" "在案_0.64.0_x64-setup.exe.sig" | tee win.sha256)
-          node ../scripts/box-crypt.mjs enc "../win-out/在案_0.64.0_x64-setup.exe" "../win-out/win-setup.exe.enc"
-          rm -f "../win-out/在案_0.64.0_x64-setup.exe"
+          cp "$EXE" "../win-out/在案_0.65.0_x64-setup.exe"
+          cp "$SIG" "../win-out/在案_0.65.0_x64-setup.exe.sig"
+          (cd ../win-out && sha256sum "在案_0.65.0_x64-setup.exe" "在案_0.65.0_x64-setup.exe.sig" | tee win.sha256)
+          node ../scripts/box-crypt.mjs enc "../win-out/在案_0.65.0_x64-setup.exe" "../win-out/win-setup.exe.enc"
+          rm -f "../win-out/在案_0.65.0_x64-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -178,15 +177,15 @@ jobs:
           rm -f .open-key
           bash scripts/unlock.sh
           rm -f .tauri-updater.key
-          node scripts/box-crypt.mjs dec win-in/win-setup.exe.enc "win-in/在案_0.64.0_x64-setup.exe"
+          node scripts/box-crypt.mjs dec win-in/win-setup.exe.enc "win-in/在案_0.65.0_x64-setup.exe"
           rm -f win-in/win-setup.exe.enc
           (cd win-in && sha256sum -c win.sha256)
 
-      - name: Silently install 在案_0.64.0_x64-setup.exe & verify 0 forbidden word
+      - name: Silently install 在案_0.65.0_x64-setup.exe & verify 0 forbidden word
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = Resolve-Path "win-in\在案_0.64.0_x64-setup.exe"
+          $exe = Resolve-Path "win-in\在案_0.65.0_x64-setup.exe"
           Start-Process -FilePath $exe.Path -ArgumentList "/S" -Wait
           $inst = Join-Path $env:LOCALAPPDATA "ZaiAnDesktop"
           if (-not (Test-Path $inst)) { throw "Install dir not found: $inst" }
@@ -222,7 +221,8 @@ jobs:
               echo "=== [$mode] With system Python: $(which python python3 2>/dev/null | head -1 || echo none) ==="
             fi
             local win_data=$(cygpath -w "$data_dir")
-            PATH="$run_path" ZAIAN_DATA_DIR="$win_data" PORT="$port" ZAIAN_FORCE_WASM="$force_wasm"               "$SC_POSIX/node.exe" "$WIN_SIDECAR\launcher.mjs" > "accept-reports/$mode.server.log" 2>&1 &
+            PATH="$run_path" ZAIAN_DATA_DIR="$win_data" PORT="$port" ZAIAN_FORCE_WASM="$force_wasm" \
+              "$SC_POSIX/node.exe" "$WIN_SIDECAR\launcher.mjs" > "accept-reports/$mode.server.log" 2>&1 &
             local spid=$!
             trap "kill $spid 2>/dev/null || true" RETURN
             for i in $(seq 1 60); do
@@ -233,7 +233,9 @@ jobs:
             done
             curl -fsS "http://127.0.0.1:$port/api/health"
             echo ""
-            BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-e2e-v062/fixtures"               EXPECT_ENGINE="$expect_eng" OUT_JSON="$out_json"               "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs
+            BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-e2e-v062/fixtures" \
+              EXPECT_ENGINE="$expect_eng" OUT_JSON="$out_json" \
+              "$SC_POSIX/node.exe" desktop/ci/accept-v062.mjs
             BASE_URL="http://127.0.0.1:$port" FIXTURES_DIR="$PWD/verify-0631-fixtures" SIDECAR_DIR="$WIN_SIDECAR" OUT_JSON="$PWD/accept-reports/$mode-n01-n08.json" "$SC_POSIX/node.exe" desktop/ci/accept-n01-n08-live.mjs
             kill $spid 2>/dev/null || true
             wait $spid 2>/dev/null || true
@@ -242,14 +244,14 @@ jobs:
 
           npm ci --no-audit --no-fund >/dev/null
           npm run build -w @zaian/shared >/dev/null
+          npx vitest run server/tests/v065_remediation.test.ts server/tests/v065_patent_address_redaction.test.ts --reporter=json --outputFile=accept-reports/win-v065-vitest.json
           run_mode "win-clean-bundled-python" 18787 "python" "" "1"
-          # Run full N09(166/166) + N10/N11(9/9) + 155 API routes + 8 archival + PRD 28-step on installed Windows sidecar (Clean PATH, no system python)
           mkdir -p "$PWD/accept-data-master-win"
           WIN_MASTER_DATA=$(cygpath -w "$PWD/accept-data-master-win")
           PATH="$CLEAN_PATH" ZAIAN_DATA_DIR="$WIN_MASTER_DATA" PORT=18795 "$SC_POSIX/node.exe" "$WIN_SIDECAR\launcher.mjs" > "accept-reports/win-master.server.log" 2>&1 &
           MPID=$!
           for i in $(seq 1 60); do curl -fsS "http://127.0.0.1:18795/api/health" >/dev/null 2>&1 && break; sleep 1; done
-          SIDECAR_DIR="$WIN_SIDECAR" EXPECTED_VER="0.64.0" OUT_JSON="$PWD/accept-reports/win-0640-full-35.json" PATH="$CLEAN_PATH" "$SC_POSIX/node.exe" desktop/ci/accept-0633-full-35.mjs
+          SIDECAR_DIR="$WIN_SIDECAR" EXPECTED_VER="0.65.0" OUT_JSON="$PWD/accept-reports/win-0650-full-35.json" PATH="$CLEAN_PATH" "$SC_POSIX/node.exe" desktop/ci/accept-0633-full-35.mjs
           BASE_URL="http://127.0.0.1:18795" N09_DIR="$PWD/qa-n09-n11-report" QA3_DIR="$PWD/verify-0631-fixtures" OUT_DIR="$PWD/accept-reports/master-win-clean" npx tsx desktop/ci/run-master-acceptance.mjs || true
           kill $MPID 2>/dev/null || true; wait $MPID 2>/dev/null || true
           run_mode "win-clean-force-wasm"     18788 "wasm"   "1" "1"
